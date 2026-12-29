@@ -42,6 +42,16 @@ namespace UnitTests
 		ASSERT_FALSE(_image.config.Valid(sizeof(_image) - sizeof(float)));
 	}
 
+	TEST_F(Operation_2AxisTableTests, RejectsUnsortedAxes)
+	{
+		Image image = _image;
+		image.xAxis[3] = -1;
+		EXPECT_FALSE(image.config.Valid(sizeof(image)));
+		image = _image;
+		image.yAxis[2] = -1;
+		EXPECT_FALSE(image.config.Valid(sizeof(image)));
+	}
+
 	TEST_F(Operation_2AxisTableTests, WhenGettingValueInTable_ThenCorrectValueIsReturned)
 	{
 		ASSERT_EQ(-10, static_cast<int8_t>(_operation.Execute(static_cast<uint8_t>(0), static_cast<int8_t>(0))));

@@ -16,12 +16,50 @@ namespace OperationArchitecture
         }
     }
 
+    bool Interpreter::LoadRegistry(const OperationEntry *entries, size_t count)
+    {
+        size_t ranges = 0;
+        for (size_t i = 0; i < count; ++i)
+        {
+            const auto &e = entries[i];
+            if ((i && entries[i-1].Id >= e.Id) || !e.Validate || !e.Run ||
+                ((e.Persistent || e.Rebind) && (!e.Create || !e.Destroy)) ||
+                (e.Children != ChildLayout::None && (e.Rebind || e.PayloadSize == SIZE_MAX)))
+                return false;
+            if (!i || entries[i-1].Id + 1 != e.Id) ++ranges;
+        }
+
+        // Only execution needs RAM dispatch. Keep lifecycle metadata in flash.
+        _runs.reset(new (std::nothrow) Run[count]);
+        _ranges.reset(new (std::nothrow) IdRange[ranges]);
+        if (!_runs || !_ranges) return false;
+        for (size_t i = 0; i < count; ++i)
+        {
+            const uint32_t id = entries[i].Id;
+            if (!i || entries[i-1].Id + 1 != id)
+                _ranges[_rangeCount++] = {id, id, i};
+            else
+                _ranges[_rangeCount-1].Last = id;
+            _runs[i] = entries[i].Run;
+        }
+        _entries = entries;
+        return true;
+    }
+
+    size_t Interpreter::FindIndex(uint32_t id) const
+    {
+        const auto *first = _ranges.get();
+        const auto *end = first + _rangeCount;
+        const auto *range = std::lower_bound(first, end, id,
+            [](const IdRange &r, uint32_t value) { return r.Last < value; });
+        if (range == end || id < range->First) return SIZE_MAX;
+        return range->Index + (id - range->First);
+    }
+
     const OperationEntry *Interpreter::Find(uint32_t id) const
     {
-        const auto *end = _entries + _entryCount;
-        auto *it = std::lower_bound(_entries, end, id,
-            [](const OperationEntry &e, uint32_t value) { return e.Id < value; });
-        return it != end && it->Id == id ? it : nullptr;
+        const size_t index = FindIndex(id);
+        return index == SIZE_MAX ? nullptr : &_entries[index];
     }
 
     size_t Interpreter::LowerBound(const Instruction *key, size_t first, size_t last) const
@@ -145,18 +183,9 @@ namespace OperationArchitecture
             for (size_t i = 0; i < rootCount; ++i) roots[i].Address = nullptr;
         if (!data || reinterpret_cast<uintptr_t>(data) % 4 || !entries || !count || !roots || !rootCount)
             return false;
-        for (size_t i = 0; i < count; ++i)
-        {
-            const auto &e = entries[i];
-            if ((i && entries[i-1].Id >= e.Id) || !e.Validate || !e.Run ||
-                ((e.Persistent || e.Rebind) && (!e.Create || !e.Destroy)) ||
-                (e.Children != ChildLayout::None && (e.Rebind || e.PayloadSize == SIZE_MAX)))
-                return false;
-        }
+        if (!LoadRegistry(entries, count)) { Clear(); return false; }
         _begin = static_cast<const uint8_t *>(data);
         _end = _begin + bytes;
-        _entries = entries;
-        _entryCount = count;
         auto p = _begin;
         size_t instances = 0;
         for (size_t i = 0; i < rootCount; ++i)
@@ -201,7 +230,9 @@ namespace OperationArchitecture
         }
         _ready = false;
         _rows.reset();
-        _count = _capacity = _entryCount = 0;
+        _runs.reset();
+        _ranges.reset();
+        _count = _capacity = _rangeCount = 0;
         _cursor.store(0, std::memory_order_relaxed);
         _begin = _end = nullptr;
         _entries = nullptr;
@@ -210,7 +241,8 @@ namespace OperationArchitecture
     void Interpreter::Execute(const Instruction *pc, Variable **args) const
     {
         if (!pc || !_ready) return;
-        Find(pc->Id)->Run(*pc, Visit(pc), args);
+        const size_t index = FindIndex(pc->Id);
+        if (index != SIZE_MAX) _runs[index](*pc, Visit(pc), args);
     }
 
     // Cold path. Verify the key is an actual instruction boundary, including

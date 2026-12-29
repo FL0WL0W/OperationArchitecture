@@ -12,6 +12,34 @@ TEST(TablesTests, ClampsToTheAvailableAxisPoints)
     EXPECT_FLOAT_EQ(10, Tables::InterpolateTable1(4, axis, 1, values));
 }
 
+TEST(TablesTests, FindsEveryIntervalAtMaximumResolution)
+{
+    float axis[255];
+    for (int i = 0; i < 255; ++i) axis[i] = float(i * i);
+    for (int i = 1; i < 255; ++i)
+    {
+        const auto exact = Tables::Interpolate(axis[i], axis, 255);
+        EXPECT_EQ(i - 1, exact.IndexL);
+        EXPECT_EQ(i, exact.IndexH);
+        EXPECT_FLOAT_EQ(1, exact.Multiplier);
+
+        const auto between = Tables::Interpolate((axis[i-1] + axis[i]) / 2, axis, 255);
+        EXPECT_EQ(i - 1, between.IndexL);
+        EXPECT_EQ(i, between.IndexH);
+        EXPECT_FLOAT_EQ(0.5f, between.Multiplier);
+    }
+}
+
+TEST(TablesTests, ExactMatchUsesFirstOfRepeatedBreakpoints)
+{
+    const float axis[] = {0, 1, 1, 1, 3, 3};
+    const float values[] = {0, 10, 20, 30, 40, 50};
+    EXPECT_FLOAT_EQ(10, Tables::InterpolateTable1(1, axis, 6, values));
+    EXPECT_FLOAT_EQ(35, Tables::InterpolateTable1(2, axis, 6, values));
+    EXPECT_FLOAT_EQ(40, Tables::InterpolateTable1(3, axis, 6, values));
+    EXPECT_FLOAT_EQ(50, Tables::InterpolateTable1(4, axis, 6, values));
+}
+
 TEST(TablesTests, RoundsIntegerResultsAfterInterpolation)
 {
     const float axis[] = {0, 1};

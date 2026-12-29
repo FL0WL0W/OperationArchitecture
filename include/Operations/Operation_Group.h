@@ -24,7 +24,8 @@ namespace OperationArchitecture
         void Execute(Variable **args) const
         {
             auto child = Configuration().template First<Owner>();
-            while (child.Address != Configuration().End())
+            const auto *end = Configuration().End();
+            while (child.Address != end)
             {
                 child.Execute(args);
                 child.Address = child.Address->Next();

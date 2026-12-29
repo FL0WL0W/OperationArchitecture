@@ -62,6 +62,34 @@ TEST(InterpreterTests, IndependentCallsToStatelessMath)
     interpreter.Clear();
 }
 
+TEST(InterpreterTests, DispatchSkipsGapsAndIsRebuiltOnLoad)
+{
+    static Interpreter interpreter;
+    static constexpr auto entries = MakeOperations(
+        Bind<Operation_Add>(1), nullptr, Bind<Operation_Subtract>(3),
+        Bind<Operation_Multiply>(4), Bind<Operation_Add>(UINT32_MAX));
+    static_assert(entries.size() == 4);
+    Root root{3};
+    for (uint32_t id : {0u, 2u, 5u, UINT32_MAX - 1})
+    {
+        const Instruction missing{id, 8};
+        EXPECT_FALSE(interpreter.Load(&missing, sizeof(missing), entries.data(), entries.size(), &root, 1));
+        EXPECT_EQ(nullptr, root.Address);
+    }
+
+    const Instruction image[] = {{1, 8}, {3, 8}, {4, 8}, {UINT32_MAX, 8}};
+    Root roots[] = {{3}, {3}, {3}, {3}};
+    ASSERT_TRUE(interpreter.Load(image, sizeof(image), entries.data(), entries.size(), roots, 4));
+    const int expected[] = {7, 3, 10, 7};
+    for (size_t i = 0; i < 4; ++i)
+        EXPECT_EQ(expected[i], Operation<&interpreter>{roots[i].Address}.Execute<int>(5, 2));
+
+    static constexpr auto replacement = Bind<Operation_Subtract>(1);
+    ASSERT_TRUE(interpreter.Load(image, sizeof(Instruction), &replacement, 1, &root, 1));
+    EXPECT_EQ(3, Operation<&interpreter>{root.Address}.Execute<int>(5, 2));
+    interpreter.Clear();
+}
+
 TEST(InterpreterTests, TypedCallsKeepOutputsBeforeInputs)
 {
     struct Calculate

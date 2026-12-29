@@ -21,7 +21,9 @@ namespace OperationArchitecture
         }
         bool Valid(size_t bytes) const
         {
-            return Tables::Valid(this, bytes, XResolution + YResolution, XResolution * YResolution, TableType);
+            return Tables::Valid(this, bytes, XResolution + YResolution, XResolution * YResolution, TableType)
+                && Tables::SortedAxis(XAxis(), XResolution)
+                && Tables::SortedAxis(YAxis(), YResolution);
         }
     };
 

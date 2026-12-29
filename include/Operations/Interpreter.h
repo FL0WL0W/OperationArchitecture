@@ -106,8 +106,18 @@ namespace OperationArchitecture
         };
         static_assert(sizeof(InstanceRow) == 2 * sizeof(void *));
 
+        // Consecutive IDs share a range. Gaps consume no function slots.
+        struct IdRange
+        {
+            uint32_t First;
+            uint32_t Last;
+            size_t Index;
+        };
+        using Run = decltype(OperationEntry::Run);
         const OperationEntry *_entries = nullptr;
-        size_t _entryCount = 0;
+        std::unique_ptr<Run[]> _runs;
+        std::unique_ptr<IdRange[]> _ranges;
+        size_t _rangeCount = 0;
         const uint8_t *_begin = nullptr;
         const uint8_t *_end = nullptr;
         std::unique_ptr<InstanceRow[]> _rows;
@@ -117,6 +127,8 @@ namespace OperationArchitecture
         mutable std::atomic<size_t> _cursor{0};
         bool _ready = false;
 
+        bool LoadRegistry(const OperationEntry *entries, size_t count);
+        size_t FindIndex(uint32_t id) const;
         const OperationEntry *Find(uint32_t id) const;
         size_t LowerBound(const Instruction *key, size_t first, size_t last) const;
         void *Visit(const Instruction *key) const;

@@ -34,6 +34,13 @@ namespace UnitTests
 		ASSERT_FALSE(_image.config.Valid(sizeof(_image) - sizeof(float)));
 	}
 
+	TEST_F(Operation_LookupTableTests, RejectsUnsortedAxis)
+	{
+		Image image = _image;
+		image.xAxis[3] = -1;
+		EXPECT_FALSE(image.config.Valid(sizeof(image)));
+	}
+
 	TEST_F(Operation_LookupTableTests, WhenGettingValueInTable_ThenCorrectValueIsReturned)
 	{
 		ASSERT_FLOAT_EQ(-10, static_cast<float>(_operation.Execute(0.0f)));

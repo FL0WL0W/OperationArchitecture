@@ -24,6 +24,13 @@ namespace OperationArchitecture::Tables
         return ((end + 3) & ~size_t(3)) == bytes;
     }
 
+    inline bool SortedAxis(const float *axis, uint8_t resolution)
+    {
+        for (size_t i = 1; i < resolution; ++i)
+            if (!(axis[i - 1] <= axis[i])) return false;
+        return true;
+    }
+
     template<class C, class F> Variable Lookup(const C &c, F interpolate)
     {
         switch (c.TableType)
@@ -52,18 +59,34 @@ namespace OperationArchitecture::Tables
 
     inline InterpolationResponse Interpolate(float value, const float *axis, uint8_t resolution)
     {
-        if (resolution <= 1 || value <= axis[0])
+        if (resolution <= 1)
             return {0, 0, 0};
 
-        uint8_t high = 1;
-        while (high < resolution && axis[high] < value)
-            ++high;
+        uint8_t low = 0;
+        uint8_t high = resolution - 1;
+        float lower = axis[low];
+        if (value <= lower) return {0, low, low};
+        float upper = axis[high];
+        if (value > upper) return {0, high, high};
 
-        const uint8_t low = high - 1;
-        if (high == resolution)
-            return {0, low, low};
+        // Keep both endpoints so interpolation needs no further axis reads.
+        while (high - low > 1)
+        {
+            const uint8_t mid = (low + high) / 2;
+            const float point = axis[mid];
+            if (point < value)
+            {
+                low = mid;
+                lower = point;
+            }
+            else
+            {
+                high = mid;
+                upper = point;
+            }
+        }
 
-        return {(value - axis[low]) / (axis[high] - axis[low]), low, high};
+        return {(value - lower) / (upper - lower), low, high};
     }
 
     template<class T, class Value>
