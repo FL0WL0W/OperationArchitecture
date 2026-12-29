@@ -115,6 +115,9 @@ namespace OperationArchitecture
 		}
 
 	private:
+		template<typename K>
+		friend void VariableSet(Variable *variable, K value);
+
 		void Release()
 		{
 			if(Type == BIGOTHER)
@@ -519,10 +522,7 @@ namespace OperationArchitecture
         }
         else
         {
-            if(variable->Type == VariableType::BIGOTHER)
-            {
-                free(variable->POINTERValue);
-            }
+            variable->Release();
             if(std::is_pointer<K>::value)
             {
                 variable->Type = VariableType::POINTER;
@@ -540,66 +540,77 @@ namespace OperationArchitecture
     template<>
     inline void VariableSet(Variable *variable, uint8_t value)
     {
+        variable->Release();
         variable->Type = VariableType::UINT8;
         variable->UINT8Value = value;
     }
     template<>
     inline void VariableSet(Variable *variable, uint16_t value)
     {
+        variable->Release();
         variable->Type = VariableType::UINT16;
         variable->UINT16Value = value;
     }
     template<>
     inline void VariableSet(Variable *variable, uint32_t value)
     {
+        variable->Release();
         variable->Type = VariableType::UINT32;
         variable->UINT32Value = value;
     }
     template<>
     inline void VariableSet(Variable *variable, uint64_t value)
     {
+        variable->Release();
         variable->Type = VariableType::UINT64;
         variable->UINT64Value = value;
     }
     template<>
     inline void VariableSet(Variable *variable, int8_t value)
     {
+        variable->Release();
         variable->Type = VariableType::INT8;
         variable->INT8Value = value;
     }
     template<>
     inline void VariableSet(Variable *variable, int16_t value)
     {
+        variable->Release();
         variable->Type = VariableType::INT16;
         variable->INT16Value = value;
     }
     template<>
     inline void VariableSet(Variable *variable, int32_t value)
     {
+        variable->Release();
         variable->Type = VariableType::INT32;
         variable->INT32Value = value;
     }
     template<>
     inline void VariableSet(Variable *variable, int64_t value)
     {
+        variable->Release();
         variable->Type = VariableType::INT64;
         variable->INT64Value = value;
     }
     template<>
     inline void VariableSet(Variable *variable, float value)
     {
+        variable->Release();
         variable->Type = VariableType::FLOAT;
         variable->FLOATValue = value;
     }
     template<>
     inline void VariableSet(Variable *variable, double value)
     {
+        variable->Release();
         variable->Type = VariableType::DOUBLE;
         variable->DOUBLEValue = value;
     }
     template<>
     inline void VariableSet(Variable *variable, bool value)
     {
+        variable->Release();
         variable->Type = VariableType::BOOLEAN;
         variable->BOOLEANValue = value;
     }

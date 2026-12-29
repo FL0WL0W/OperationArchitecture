@@ -809,6 +809,34 @@ namespace UnitTests
 		ASSERT_EQ(uint8test, 10);
 	}
 
+	TEST(VariableTests, AssigningScalarsReleasesBigOtherStorage)
+	{
+		struct BigValue
+		{
+			uint8_t bytes[VARIABLE_VALUE_SIZE + 1];
+		};
+		Variable variable;
+		auto check = [&](auto value, VariableType type) {
+			variable = BigValue{};
+			ASSERT_EQ(variable.Type, BIGOTHER);
+			// LeakSanitizer checks that this assignment releases the old buffer.
+			variable = value;
+			EXPECT_EQ(variable.Type, type);
+			EXPECT_EQ(static_cast<decltype(value)>(variable), value);
+		};
+		check(uint8_t{1}, UINT8);
+		check(uint16_t{2}, UINT16);
+		check(uint32_t{3}, UINT32);
+		check(uint64_t{4}, UINT64);
+		check(int8_t{-1}, INT8);
+		check(int16_t{-2}, INT16);
+		check(int32_t{-3}, INT32);
+		check(int64_t{-4}, INT64);
+		check(1.5f, FLOAT);
+		check(2.5, DOUBLE);
+		check(true, BOOLEAN);
+	}
+
 	TEST(VariableTests, BigOtherCopyOwnsIndependentStorage)
 	{
 		struct BigValue
