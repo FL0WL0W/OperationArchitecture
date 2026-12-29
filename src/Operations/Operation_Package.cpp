@@ -77,7 +77,7 @@ namespace OperationArchitecture
         for(int i = 0; i < numberOfVariables; i++)
         {
             const uint32_t variableId = Config::CastAndOffset<uint32_t>(config, sizeOut);
-            executeVariables[i] = variableId == 0? 0 : variableMap->GenerateValue(variableId);
+            executeVariables[i] = variableMap->Get(variableId);
         }
 
         return new Operation_Package(operation, executeVariables, numberOfVariables);

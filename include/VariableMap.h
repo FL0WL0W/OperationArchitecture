@@ -1,10 +1,21 @@
-#include "Variable.h"
-#include "GeneratorMap.h"
-
 #ifndef VARIABLEMAP_H
 #define VARIABLEMAP_H
+
+#include "Variable.h"
+#include <memory>
+
 namespace OperationArchitecture
 {
-    typedef GeneratorMap<Variable> VariableMap;
+    class VariableMap
+    {
+        std::unique_ptr<Variable[]> _variables;
+        uint32_t _count = 0;
+
+    public:
+        void Initialize(uint32_t count);
+        // IDs start at one. Pointers remain valid until Clear or Initialize.
+        Variable* Get(uint32_t id);
+        void Clear();
+    };
 }
 #endif
