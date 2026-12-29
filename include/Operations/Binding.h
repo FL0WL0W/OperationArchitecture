@@ -15,6 +15,9 @@ namespace OperationArchitecture
         using Config = C;
 
     protected:
+        ConfiguredOperation() = default;
+        explicit ConfiguredOperation(const Config *config) : _configuration(config) { }
+
         const Config &Configuration() const { return *_configuration; }
         const Config *_configuration = nullptr;
     };
