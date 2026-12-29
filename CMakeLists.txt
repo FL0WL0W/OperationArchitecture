@@ -21,8 +21,6 @@ add_library(${TARGET} STATIC ${HDRS} ${SRCS})
 target_include_directories(${TARGET} PUBLIC ${HDR_DIR})
 
 if(OperationArchitecture_build_tests)
-    #include mock
-    add_subdirectory (mock)
     # include tests
     add_subdirectory (test)
 endif()

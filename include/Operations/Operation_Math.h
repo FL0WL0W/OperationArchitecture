@@ -1,87 +1,88 @@
-#include "Operations/Operation.h"
-#include "Interpolation.h"
+#pragma once
+
 #include "Variable.h"
 
-#ifndef OPERATION_MATH_H
-#define OPERATION_MATH_H
 namespace OperationArchitecture
 {
-	class Operation_Add : public AbstractOperation
-	{
-	public:		
-		void AbstractExecute(Variable **params) override;
-	};
+    struct Operation_Add
+    {
+        Variable Execute(const Variable &left, const Variable &right) const { return left + right; }
+    };
 
-	class Operation_Subtract : public AbstractOperation
-	{
-	public:		
-		void AbstractExecute(Variable **params) override;
-	};
+    struct Operation_Subtract
+    {
+        Variable Execute(const Variable &left, const Variable &right) const { return left - right; }
+    };
 
-	class Operation_Multiply : public AbstractOperation
-	{
-	public:		
-		void AbstractExecute(Variable **params) override;
-	};
+    struct Operation_Multiply
+    {
+        Variable Execute(const Variable &left, const Variable &right) const { return left * right; }
+    };
 
-	class Operation_Divide : public AbstractOperation
-	{
-	public:		
-		void AbstractExecute(Variable **params) override;
-	};
+    struct Operation_Divide
+    {
+        Variable Execute(const Variable &left, const Variable &right) const { return left / right; }
+    };
 
-	class Operation_And : public AbstractOperation
-	{
-	public:		
-		void AbstractExecute(Variable **params) override;
-	};
+    struct Operation_And
+    {
+        Variable Execute(const Variable &left, const Variable &right) const { return left & right; }
+    };
 
-	class Operation_Or : public AbstractOperation
-	{
-	public:		
-		void AbstractExecute(Variable **params) override;
-	};
+    struct Operation_Or
+    {
+        Variable Execute(const Variable &left, const Variable &right) const { return left | right; }
+    };
 
-	class Operation_GreaterThan : public AbstractOperation
-	{
-	public:	
-		void AbstractExecute(Variable **params) override;
-	};
+    struct Operation_GreaterThan
+    {
+        bool Execute(const Variable &left, const Variable &right) const { return left > right; }
+    };
 
-	class Operation_LessThan : public AbstractOperation
-	{
-	public:		
-		void AbstractExecute(Variable **params) override;
-	};
+    struct Operation_LessThan
+    {
+        bool Execute(const Variable &left, const Variable &right) const { return left < right; }
+    };
 
-	class Operation_Equal : public AbstractOperation
-	{
-	public:		
-		void AbstractExecute(Variable **params) override;
-	};
+    struct Operation_Equal
+    {
+        bool Execute(const Variable &left, const Variable &right) const { return left == right; }
+    };
 
-	class Operation_GreaterThanOrEqual : public AbstractOperation
-	{
-	public:		
-		void AbstractExecute(Variable **params) override;
-	};
+    struct Operation_GreaterThanOrEqual
+    {
+        bool Execute(const Variable &left, const Variable &right) const { return left >= right; }
+    };
 
-	class Operation_LessThanOrEqual : public AbstractOperation
-	{
-	public:		
-		void AbstractExecute(Variable **params) override;
-	};
+    struct Operation_LessThanOrEqual
+    {
+        bool Execute(const Variable &left, const Variable &right) const { return left <= right; }
+    };
 
-	class Operation_Not : public AbstractOperation
-	{
-	public:		
-		void AbstractExecute(Variable **params) override;
-	};
+    struct Operation_NotEqual
+    {
+        bool Execute(const Variable &left, const Variable &right) const { return left != right; }
+    };
 
-	class Operation_NotEqual : public AbstractOperation
-	{
-	public:		
-		void AbstractExecute(Variable **params) override;
-	};
+    struct Operation_Not
+    {
+        bool Execute(const Variable &value) const
+        {
+            switch (value.Type)
+            {
+            case UINT8: return !static_cast<uint8_t>(value);
+            case UINT16: return !static_cast<uint16_t>(value);
+            case UINT32: return !static_cast<uint32_t>(value);
+            case UINT64: return !static_cast<uint64_t>(value);
+            case INT8: return !static_cast<int8_t>(value);
+            case INT16: return !static_cast<int16_t>(value);
+            case INT32: return !static_cast<int32_t>(value);
+            case INT64: return !static_cast<int64_t>(value);
+            case FLOAT: return !static_cast<float>(value);
+            case DOUBLE: return !static_cast<double>(value);
+            case BOOLEAN: return !static_cast<bool>(value);
+            default: return false;
+            }
+        }
+    };
 }
-#endif

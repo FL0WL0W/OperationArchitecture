@@ -1,23 +1,20 @@
-#include "Operations/Operation.h"
-#include "Interpolation.h"
-#include "Variable.h"
-#include "Config.h"
+#pragma once
 
-#ifndef OPERATION_UNITCONVERSION_H
-#define OPERATION_UNITCONVERSION_H
+#include "Operations/Binding.h"
+
 namespace OperationArchitecture
 {
-	class Operation_UnitConversion : public AbstractOperation
-	{
-	protected:
-		float _multiplier;
-		float _adder;
-	public:		
-        Operation_UnitConversion(const float &multiplier, const float &adder);
+    struct Operation_UnitConversionConfig
+    {
+        float Multiplier;
+        float Adder;
+    };
 
-		void AbstractExecute(Variable **variables) override;
-
-		static AbstractOperation *Create(const void *config, size_t &sizeOut);
-	};
+    struct Operation_UnitConversion : ConfiguredOperation<Operation_UnitConversionConfig>
+    {
+        Variable Execute(const Variable &x) const
+        {
+            return x * Variable(Configuration().Multiplier) + Variable(Configuration().Adder);
+        }
+    };
 }
-#endif

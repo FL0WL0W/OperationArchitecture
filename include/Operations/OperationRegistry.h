@@ -1,0 +1,35 @@
+#pragma once
+
+#include "Operations/Binding.h"
+#include "Operations/Operation_2AxisTable.h"
+#include "Operations/Operation_FaultDetection.h"
+#include "Operations/Operation_LookupTable.h"
+#include "Operations/Operation_Math.h"
+#include "Operations/Operation_Polynomial.h"
+#include "Operations/Operation_StaticVariable.h"
+#include "Operations/Operation_UnitConversion.h"
+
+namespace OperationArchitecture
+{
+    inline constexpr auto CoreOperations = MakeOperations(
+        Bind<Operation_2AxisTable>(10002),
+        Bind<Operation_LookupTable>(10003),
+        Bind<Operation_Polynomial>(10004),
+        Bind<Operation_StaticVariable>(10005),
+        Bind<Operation_FaultDetection>(10006),
+        Bind<Operation_NotEqual>(10009),
+        Bind<Operation_Add>(10010),
+        Bind<Operation_Subtract>(10011),
+        Bind<Operation_Multiply>(10012),
+        Bind<Operation_Divide>(10013),
+        Bind<Operation_And>(10014),
+        Bind<Operation_Or>(10015),
+        Bind<Operation_GreaterThan>(10016),
+        Bind<Operation_LessThan>(10017),
+        Bind<Operation_Equal>(10018),
+        Bind<Operation_GreaterThanOrEqual>(10019),
+        Bind<Operation_LessThanOrEqual>(10020),
+        Bind<Operation_Not>(10021),
+        Bind<Operation_UnitConversion>(10022)
+    );
+}
