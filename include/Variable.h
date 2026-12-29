@@ -18,7 +18,11 @@ namespace OperationArchitecture
     {
         union
         {
-            uint8_t     ValueArray[VARIABLE_VALUE_SIZE] = {};
+            struct
+            {
+                uint8_t     ValueArray[VARIABLE_VALUE_SIZE] = {};
+                VariableType Type;
+            };
             uint8_t     UINT8Value;
             uint16_t    UINT16Value;
             uint32_t    UINT32Value;
@@ -35,7 +39,6 @@ namespace OperationArchitecture
                 size_t  POINTERValueSize;
             };
         };
-        VariableType Type;
 
         template<typename K, typename std::enable_if<!std::is_same<typename std::decay<K>::type, Variable>::value, int>::type = 0>
         Variable(K variable)
@@ -381,6 +384,9 @@ namespace OperationArchitecture
             return !(a < *this);
         }
     };
+
+    static_assert(sizeof(Variable) == VARIABLE_SIZE_ALIGNED);
+
 //optimization screws this up. casting a uint64_t to a pointer is most likely undefined behavior
 #pragma GCC push_options
 #pragma GCC optimize("O0")
