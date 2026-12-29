@@ -1,6 +1,9 @@
 #pragma once
 
 #include "Operations/Binding.h"
+#include "Operations/Operation_Package.h"
+#include "Operations/Operation_Group.h"
+#include "Operations/Operation_Condition.h"
 #include "Operations/Operation_2AxisTable.h"
 #include "Operations/Operation_FaultDetection.h"
 #include "Operations/Operation_LookupTable.h"
@@ -11,7 +14,10 @@
 
 namespace OperationArchitecture
 {
+    template<VariableMap *Variables, const Interpreter *Owner>
     inline constexpr auto CoreOperations = MakeOperations(
+        Bind<Operation_Package<Variables, Owner>>(10000),
+        Bind<Operation_Group<Owner>>(10001),
         Bind<Operation_2AxisTable>(10002),
         Bind<Operation_LookupTable>(10003),
         Bind<Operation_Polynomial>(10004),
@@ -30,6 +36,7 @@ namespace OperationArchitecture
         Bind<Operation_GreaterThanOrEqual>(10019),
         Bind<Operation_LessThanOrEqual>(10020),
         Bind<Operation_Not>(10021),
-        Bind<Operation_UnitConversion>(10022)
+        Bind<Operation_UnitConversion>(10022),
+        Bind<Operation_Condition<Owner>>(10023)
     );
 }

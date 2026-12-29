@@ -1,0 +1,61 @@
+#pragma once
+
+#include "Operations/Binding.h"
+#include "VariableMap.h"
+
+namespace OperationArchitecture
+{
+    struct Operation_PackageConfig
+    {
+        const Instruction &Header;
+
+        template<const Interpreter *Owner>
+        Operation<Owner> Child() const { return {Header.Child()}; }
+
+        const uint32_t *Ids() const
+        {
+            return reinterpret_cast<const uint32_t *>(Header.Child()->End());
+        }
+
+        size_t Count() const
+        {
+            return (Header.End() - Header.Child()->End()) / sizeof(uint32_t);
+        }
+    };
+
+    template<VariableMap *Variables, const Interpreter *Owner>
+    struct Operation_Package : ConfiguredOperation<Operation_PackageConfig>
+    {
+        static constexpr ChildLayout Children = ChildLayout::SingleWithTrailingData;
+
+        bool Valid(const Validation &validation) const
+        {
+            const size_t childCount = validation.ChildVariableCount;
+            if (Configuration().Count() != childCount) return false;
+            const auto *ids = Configuration().Ids();
+            for (size_t i = 0; i < childCount; ++i)
+                if (ids[i] && !Variables->Get(ids[i])) return false;
+            return true;
+        }
+
+        size_t VariableCount(size_t childCount) const
+        {
+            const auto *ids = Configuration().Ids();
+            size_t forwarded = 0;
+            for (size_t i = 0; i < childCount; ++i)
+                if (!ids[i]) ++forwarded;
+            return forwarded;
+        }
+
+        void Execute(Variable **args) const
+        {
+            const size_t count = Configuration().Count();
+            const auto *ids = Configuration().Ids();
+            // Allocate only the validated number of pointers for this call.
+            auto **frame = static_cast<Variable **>(__builtin_alloca(count * sizeof(Variable *)));
+            for (size_t i = 0; i < count; ++i)
+                frame[i] = ids[i] ? Variables->Get(ids[i]) : *args++;
+            Configuration().template Child<Owner>().Execute(frame);
+        }
+    };
+}

@@ -1,7 +1,8 @@
 #pragma once
 
-#include "VariableMap.h"
+#include "Variable.h"
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -17,6 +18,7 @@ namespace OperationArchitecture
 
         const uint8_t *Data() const { return reinterpret_cast<const uint8_t *>(this + 1); }
         const uint8_t *End() const { return reinterpret_cast<const uint8_t *>(this) + Size; }
+        const Instruction *Next() const { return reinterpret_cast<const Instruction *>(End()); }
         const Instruction *Child(size_t offset = 0) const
         {
             return reinterpret_cast<const Instruction *>(Data() + offset);
@@ -24,29 +26,15 @@ namespace OperationArchitecture
     };
     static_assert(sizeof(Instruction) == 8);
 
-    class Interpreter;
+    enum class ChildLayout : uint8_t { None, Single, Sequence, SingleWithTrailingData };
 
-    // A scheduled invocation always starts a separate walk. It never holds a
-    // pointer into the movable instance index or owns the referenced child.
-    struct OperationReference
+    struct Validation
     {
-        const Interpreter *Owner;
-        const Instruction *Address;
-
-        void Invoke(Variable **args = nullptr) const;
-        template<class T> void Send(T value) const
-        {
-            Variable input(value);
-            Variable *args[] = { &input };
-            Invoke(args);
-        }
-        template<class T> T Read() const
-        {
-            Variable result;
-            Variable *args[] = { &result };
-            Invoke(args);
-            return result;
-        }
+        const void *Data;
+        size_t Bytes;
+        void *Instance = nullptr;
+        size_t ChildVariableCount = 0;
+        const Instruction *Header = nullptr;
     };
 
     struct OperationEntry
@@ -56,15 +44,20 @@ namespace OperationArchitecture
         static constexpr int None = -1;
         static constexpr int Forward = -2;
         uint32_t Id;
-        int (*Check)(const void *config, size_t bytes); // slot count, or -1
-        void (*Run)(const void *config, void *instance, Variable **args);
-        void *(*Create)(const void *config, OperationReference child) = nullptr;
+        int (*Validate)(const Validation &); // variable count, or -1
+        void (*Run)(const Instruction &instruction, void *instance, Variable **args);
+        void *(*Create)(const void *config) = nullptr;
         void (*Destroy)(void *instance) = nullptr;
         bool Persistent = false;
-        int ChildSlots = None;
+        ChildLayout Children = ChildLayout::None;
         size_t PayloadSize = SIZE_MAX;
         void (*Rebind)(void *, const void *) = nullptr;
-        void (*Initialize)(const void *) = nullptr;
+        bool (*Initialize)(const void *config, void *instance) = nullptr;
+
+        const uint8_t *ChildrenEnd(const Instruction &instruction) const
+        {
+            return Children == ChildLayout::Sequence ? instruction.End() : instruction.Child(PayloadSize)->End();
+        }
     };
 
     template<size_t... N>
@@ -81,21 +74,17 @@ namespace OperationArchitecture
 
     struct Root
     {
-        size_t Slots;
+        size_t VariableCount;
         const Instruction *Address = nullptr;
     };
 
     class Interpreter
     {
     public:
-        static constexpr uint32_t Package = 10000;
-        static constexpr uint32_t Group = 10001;
-        static constexpr uint32_t Condition = 10023;
-
-        // The tune, registration table and variables must outlive this load.
+        // The tune and registration table must outlive this load.
         // Stop all readers before Load, Clear or changing a calibration.
         bool Load(const void *data, size_t bytes, const OperationEntry *entries, size_t count,
-                  VariableMap &variables, Root *roots, size_t rootCount);
+                  Root *roots, size_t rootCount);
         void Clear();
         ~Interpreter() { Clear(); }
         Interpreter() = default;
@@ -108,31 +97,32 @@ namespace OperationArchitecture
         bool Reset(const Instruction *key);
 
     private:
-        friend struct OperationReference;
+        template<const Interpreter *Owner> friend struct Operation;
+        void Execute(const Instruction *pc, Variable **args) const;
         struct InstanceRow
         {
             const Instruction *Key;
             void *Value;
         };
         static_assert(sizeof(InstanceRow) == 2 * sizeof(void *));
-        using Cursor = size_t;
 
         const OperationEntry *_entries = nullptr;
         size_t _entryCount = 0;
-        VariableMap *_variables = nullptr;
         const uint8_t *_begin = nullptr;
         const uint8_t *_end = nullptr;
         std::unique_ptr<InstanceRow[]> _rows;
         size_t _count = 0;
         size_t _capacity = 0;
+        static_assert(std::atomic<size_t>::is_always_lock_free, "Instance lookup must be lock-free in interrupts");
+        mutable std::atomic<size_t> _cursor{0};
         bool _ready = false;
 
         const OperationEntry *Find(uint32_t id) const;
-        size_t LowerBound(const Instruction *key, size_t first = 0) const;
-        void *Visit(Cursor &next, const Instruction *key) const;
-        void Run(const Instruction *pc, Variable **args, Cursor &next) const;
-        int Inspect(const Instruction *pc, const uint8_t *limit, size_t depth, size_t &instances) const;
-        bool Construct(const Instruction *pc);
+        size_t LowerBound(const Instruction *key, size_t first, size_t last) const;
+        void *Visit(const Instruction *key) const;
+        bool Inspect(const Instruction *pc, const uint8_t *limit, size_t depth, size_t &instances) const;
+        int Construct(const Instruction *pc);
+        bool Initialize(const Instruction *pc, size_t &next);
         const OperationEntry *Calibration(const Instruction *key) const;
     };
 }
