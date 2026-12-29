@@ -1,4 +1,4 @@
-#include "GeneratorMap.h"
+#include "VariableMap.h"
 #include "Operations/OperationFactory.h"
 #include "Operations/Operation_Package.h"
 #include "Operations/Operation_Group.h"
@@ -29,7 +29,7 @@ namespace OperationArchitecture
     extern Operation_Not                   Operation_NotInstance;
     extern Operation_NotEqual              Operation_NotEqualInstance;
 
-	template<uint32_t idOffset, OperationFactory *factory, GeneratorMap<Variable> *variableMap>
+	template<uint32_t idOffset, OperationFactory *factory, VariableMap *variableMap>
 	constexpr std::array<OperationFactoryEntry, 22> OperationArchitectureFactoryEntries = {{
 		{ idOffset + 0, [](const void *config, size_t &size){ return Operation_Package::Create(config, size, factory, variableMap); } },
 		{ idOffset + 1, [](const void *config, size_t &size){ return Operation_Group::Create(config, size, factory); } },

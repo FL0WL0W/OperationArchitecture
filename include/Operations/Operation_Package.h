@@ -1,6 +1,6 @@
 #include "Operations/AbstractOperation.h"
 #include "Operations/OperationFactory.h"
-#include "GeneratorMap.h"
+#include "VariableMap.h"
 
 #ifndef OPERATION_PACKAGE_H
 #define OPERATION_PACKAGE_H
@@ -20,7 +20,7 @@ namespace OperationArchitecture
 
         void AbstractExecute(Variable **variables) override;
 
-		static AbstractOperation *Create(const void *config, size_t &sizeOut, OperationFactory *factory, GeneratorMap<Variable> *variableMap);
+		static AbstractOperation *Create(const void *config, size_t &sizeOut, OperationFactory *factory, VariableMap *variableMap);
     };
 }
 #endif

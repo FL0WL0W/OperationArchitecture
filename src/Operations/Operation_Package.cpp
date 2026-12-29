@@ -59,7 +59,7 @@ namespace OperationArchitecture
         _operation->AbstractExecute(_executionvariables);
     }
 
-    AbstractOperation *Operation_Package::Create(const void *config, size_t &sizeOut, OperationFactory *factory, GeneratorMap<Variable> *variableMap)
+    AbstractOperation *Operation_Package::Create(const void *config, size_t &sizeOut, OperationFactory *factory, VariableMap *variableMap)
     {
         //Create operation
         size_t size = 0;

@@ -10,7 +10,7 @@ namespace UnitTests
 {
     namespace
     {
-        GeneratorMap<Variable> conditionVariableMap;
+        VariableMap conditionVariableMap;
         OperationFactory conditionFactory;
         const auto conditionFactoryEntries =
             RegisterOperationArchitecture<100, &conditionFactory, &conditionVariableMap>();

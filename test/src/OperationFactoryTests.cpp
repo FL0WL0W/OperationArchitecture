@@ -10,7 +10,7 @@ using namespace OperationArchitecture;
 
 namespace UnitTests
 {
-	static GeneratorMap<Variable> _variableMap;
+	static VariableMap _variableMap;
 	static OperationFactory _factory;
 	static auto _factoryEntries = CombineEntries(
 		RegisterOperationArchitecture<0, &_factory, &_variableMap>()
