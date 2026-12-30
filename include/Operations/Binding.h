@@ -187,11 +187,11 @@ namespace OperationArchitecture
         }
     };
 
-    // Resource constructors bind configuration only. Initialize runs on the
-    // same instance once every root has passed validation.
+    // Factories run first to measure storage, then to construct in place.
+    // Request memory only through the arena. Hardware setup belongs in Initialize.
     template<class Op>
     constexpr OperationEntry BindResource(uint32_t id, size_t bytes,
-        void *(*create)(const void *))
+        void *(*create)(StateArena &, const void *))
     {
         OperationEntry entry{id,
             [](const Validation &validation) {
@@ -200,7 +200,7 @@ namespace OperationArchitecture
             },
             [](const Instruction &, void *instance, Variable **args) {
                 Binding::Method<Op>::Call(*static_cast<Op *>(instance), args);
-            }, create, [](void *instance) { delete static_cast<Op *>(instance); }, true};
+            }, create, [](void *instance) { static_cast<Op *>(instance)->~Op(); }, true};
         entry.PayloadSize = bytes;
         if constexpr (Binding::HasChild<Op>)
             entry.Children = ChildLayout::Single;
@@ -237,8 +237,8 @@ namespace OperationArchitecture
             entry = BindResource<Op>(id, Binding::PayloadSize<Op>, Op::Create);
         else if constexpr (Binding::HasConfigConstructor<Op> && Binding::Persistent<Op>)
         {
-            entry = BindResource<Op>(id, sizeof(typename Op::Config), [](const void *data) -> void * {
-                return new (std::nothrow) Op(static_cast<const typename Op::Config *>(data));
+            entry = BindResource<Op>(id, sizeof(typename Op::Config), [](StateArena &arena, const void *data) -> void * {
+                return arena.Create<Op>(static_cast<const typename Op::Config *>(data));
             });
         }
         else
@@ -270,8 +270,14 @@ namespace OperationArchitecture
             if constexpr (persistent || Binding::Configured<Op>)
             {
                 entry.Persistent = persistent;
-                entry.Create = [](const void *data) -> void * { return new (std::nothrow) Adapter(data); };
-                entry.Destroy = [](void *instance) { delete static_cast<Adapter *>(instance); };
+                entry.Create = [](StateArena &arena, const void *data) -> void * {
+                    if constexpr (persistent) return arena.Create<Adapter>(data);
+                    else return new (std::nothrow) Adapter(data); // Live override only.
+                };
+                entry.Destroy = [](void *instance) {
+                    if constexpr (persistent) static_cast<Adapter *>(instance)->~Adapter();
+                    else delete static_cast<Adapter *>(instance);
+                };
             }
             if constexpr (Binding::HasChild<Op>)
             {

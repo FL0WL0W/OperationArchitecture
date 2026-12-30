@@ -8,8 +8,13 @@ namespace OperationArchitecture
 {
     class VariableMap
     {
-        std::unique_ptr<Variable[]> _variables;
+        friend class Interpreter;
+        Variable *_variables = nullptr;
         uint32_t _count = 0;
+        // Only standalone maps own their array. Keep the hot lookup fields first.
+        std::unique_ptr<Variable[]> _owned;
+
+        void Bind(Variable *variables, uint32_t count);
 
     public:
         void Initialize(uint32_t count);

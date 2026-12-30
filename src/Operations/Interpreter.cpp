@@ -30,8 +30,6 @@ namespace OperationArchitecture
         _entries = entries;
         _entryCount = count;
         _operations = operations;
-        _runs.reset(new (std::nothrow) Run[operations.Count]);
-        if (!_runs) return false;
 
         // Resolve every table entry before constructing any instances.
         for (size_t i = 0; i < operations.Count; ++i)
@@ -40,7 +38,6 @@ namespace OperationArchitecture
             if (!entry) return false;
             const auto *current = operations.Ids + i;
             if (std::find(operations.Ids, current, *current) != current) return false;
-            _runs[i] = entry->Run;
         }
         return true;
     }
@@ -57,7 +54,7 @@ namespace OperationArchitecture
     size_t Interpreter::LowerBound(const Instruction *key, size_t first, size_t last) const
     {
         if (first == last) return first;
-        const auto *rows = _rows.get();
+        const auto *rows = _rows;
         return std::lower_bound(rows + first, rows + last, key,
             [](const InstanceRow &e, const Instruction *pc) { return Before(e.Key, pc); }) - rows;
     }
@@ -95,34 +92,48 @@ namespace OperationArchitecture
         return found ? _rows[index].Value : nullptr;
     }
 
-    // Check every boundary before constructing any operation or following its config.
-    bool Interpreter::Inspect(const Instruction *pc, const uint8_t *limit, size_t depth, size_t &instances) const
+    // Check each payload boundary before measuring the state it describes.
+    bool Interpreter::Inspect(const Instruction *pc, const uint8_t *limit, size_t depth,
+                              size_t &instances, StateArena &layout) const
     {
         const auto *start = reinterpret_cast<const uint8_t *>(pc);
         const size_t remaining = limit - start;
         if (depth >= MaxDepth || remaining < sizeof(Instruction)) return false;
         if (!pc->Size() || pc->Size() > remaining || pc->Index() >= _operations.Count) return false;
         const auto *entry = Find(pc->Index());
-        instances += entry->Persistent;
         const size_t bytes = pc->Size() - sizeof(Instruction);
         if (entry->Children == ChildLayout::None)
-            return entry->PayloadSize == SIZE_MAX || entry->PayloadSize == bytes;
-        if (entry->PayloadSize > bytes || entry->PayloadSize % 4) return false;
-
-        auto p = pc->Data() + entry->PayloadSize;
-        if (entry->Children != ChildLayout::Sequence)
         {
-            if (!Inspect(At(p), pc->End(), depth + 1, instances)) return false;
-            return entry->Children == ChildLayout::SingleWithTrailingData || At(p)->End() == pc->End();
+            if (entry->PayloadSize != SIZE_MAX && entry->PayloadSize != bytes) return false;
         }
-        for (; p < pc->End(); p = At(p)->End())
-            if (!Inspect(At(p), pc->End(), depth + 1, instances)) return false;
-        return true;
+        else
+        {
+            if (entry->PayloadSize > bytes || entry->PayloadSize % 4) return false;
+            auto p = pc->Data() + entry->PayloadSize;
+            if (entry->Children == ChildLayout::Sequence)
+            {
+                for (; p < pc->End(); p = At(p)->End())
+                    if (!Inspect(At(p), pc->End(), depth + 1, instances, layout)) return false;
+            }
+            else
+            {
+                if (!Inspect(At(p), pc->End(), depth + 1, instances, layout)) return false;
+                if (entry->Children == ChildLayout::Single && At(p)->End() != pc->End()) return false;
+            }
+        }
+        // Match Construct's child-first allocation order. A measuring arena
+        // records sizes and alignment without invoking any constructors.
+        if (entry->Persistent)
+        {
+            ++instances;
+            entry->Create(layout, pc->Data());
+        }
+        return layout.Valid();
     }
 
     // Reserve rows in flash order. Validate children first so the parent knows
     // how many variables it must supply. No hardware has been initialized yet.
-    OperationSignature Interpreter::Construct(const Instruction *pc)
+    OperationSignature Interpreter::Construct(const Instruction *pc, StateArena &arena)
     {
         const auto &entry = *Find(pc->Index());
         InstanceRow *row = nullptr;
@@ -137,13 +148,13 @@ namespace OperationArchitecture
             const auto *end = entry.ChildrenEnd(*pc);
             for (auto p = pc->Data() + entry.PayloadSize; p < end; p = At(p)->End())
             {
-                required = required.Merge(Construct(At(p)));
+                required = required.Merge(Construct(At(p), arena));
                 if (!required.Valid()) return required;
             }
         }
         if (row)
         {
-            row->Value = entry.Create(pc->Data());
+            row->Value = entry.Create(arena, pc->Data());
             if (!row->Value) return OperationSignature::Invalid();
         }
         const size_t bytes = entry.Children == ChildLayout::None ? pc->Size() - sizeof(Instruction) : entry.PayloadSize;
@@ -164,37 +175,63 @@ namespace OperationArchitecture
     }
 
     bool Interpreter::Load(const void *data, size_t bytes, OperationTable operations,
-                           const OperationEntry *entries, size_t count, Root *roots, size_t rootCount)
+                           const OperationEntry *entries, size_t count, Root *roots, size_t rootCount,
+                           VariableMap *variables, uint32_t variableCount)
     {
         Clear();
         if (roots)
             for (size_t i = 0; i < rootCount; ++i) roots[i].Address = nullptr;
         if (!data || reinterpret_cast<uintptr_t>(data) % 4 || !entries || !count || !roots || !rootCount)
             return false;
+        if ((!variables && variableCount) || (!_storage && _storageBytes) ||
+            reinterpret_cast<uintptr_t>(_storage) % alignof(std::max_align_t)) return false;
         if (!LoadRegistry(entries, count, operations)) { Clear(); return false; }
         _begin = static_cast<const uint8_t *>(data);
         _end = _begin + bytes;
+        StateArena layout;
+        layout.Array<Variable>(variableCount);
+        layout.Array<Run>(operations.Count);
         size_t instances = 0;
         auto p = _begin;
         for (size_t i = 0; i < rootCount; ++i)
         {
-            if (!Inspect(At(p), _end, 0, instances)) { Clear(); return false; }
+            if (!Inspect(At(p), _end, 0, instances, layout)) { Clear(); return false; }
             p = At(p)->End();
         }
         if (p != _end) { Clear(); return false; }
+        const size_t objectsEnd = layout.Bytes();
+        layout.Array<InstanceRow>(instances);
+        if (!layout.Valid() || (_storage && layout.Bytes() > _storageBytes)) { Clear(); return false; }
+        _stateBytes = layout.Bytes();
+        if (!_storage)
+        {
+            _owned.reset(new (std::nothrow) uint8_t[_stateBytes]);
+            if (!_owned) { Clear(); return false; }
+        }
+
+        void *storage = _storage ? _storage : _owned.get();
+        StateArena arena(storage, objectsEnd);
+        _variables = variables;
+        if (variables) variables->Bind(arena.Array<Variable>(variableCount), variableCount);
+        _runs = arena.Array<Run>(operations.Count);
+        for (size_t i = 0; i < operations.Count; ++i) _runs[i] = Find(i)->Run;
+
+        // Rows are filled in instruction order while objects are constructed
+        // child first. Keep the rows at the end of the same allocation.
         if (instances)
         {
-            _rows.reset(new (std::nothrow) InstanceRow[instances]);
-            if (!_rows) { Clear(); return false; }
+            auto *end = static_cast<uint8_t *>(storage) + _stateBytes;
+            _rows = ::new (end - instances * sizeof(InstanceRow)) InstanceRow[instances];
             _capacity = instances;
         }
         p = _begin;
         for (size_t i = 0; i < rootCount; ++i)
         {
-            const auto signature = Construct(At(p));
+            const auto signature = Construct(At(p), arena);
             if (!signature.Valid() || signature != roots[i].Signature) { Clear(); return false; }
             p = At(p)->End();
         }
+        if (!arena.Valid() || arena.Bytes() != objectsEnd) { Clear(); return false; }
         size_t next = 0;
         for (p = _begin; p < _end; p = At(p)->End())
             if (!Initialize(At(p), next)) { Clear(); return false; }
@@ -217,8 +254,13 @@ namespace OperationArchitecture
             if (row.Value) Find(row.Key->Index())->Destroy(row.Value);
         }
         _ready = false;
-        _rows.reset();
-        _runs.reset();
+        if (_variables) _variables->Clear();
+        _variables = nullptr;
+        _rows = nullptr;
+        _runs = nullptr;
+        _overrideRows.reset();
+        _owned.reset();
+        _stateBytes = 0;
         _operations = {};
         _count = _capacity = _entryCount = 0;
         _cursor.store(0, std::memory_order_relaxed);
@@ -265,10 +307,14 @@ namespace OperationArchitecture
             std::unique_ptr<InstanceRow[]> rows(new (std::nothrow) InstanceRow[_count + 1]);
             if (!rows) return false;
             for (size_t j = 0; j < _count; ++j) rows[j] = _rows[j];
-            _rows.swap(rows);
+            _overrideRows.swap(rows);
+            _rows = _overrideRows.get();
             ++_capacity;
         }
-        void *value = entry->Create(data);
+        // Optional live overrides have independent lifetimes. They never
+        // relocate the arena or the objects captured by callbacks.
+        StateArena unused;
+        void *value = entry->Create(unused, data);
         if (!value) return false;
         for (size_t j = _count; j > i; --j) _rows[j] = _rows[j-1];
         _rows[i] = {key, value};

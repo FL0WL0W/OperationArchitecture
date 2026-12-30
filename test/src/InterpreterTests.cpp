@@ -582,7 +582,8 @@ namespace
 
 TEST(InterpreterTests, GroupWalkPreservesStateAcrossOverridesAndResets)
 {
-    static Interpreter interpreter;
+    alignas(std::max_align_t) static uint8_t storage[512];
+    static Interpreter interpreter(storage, sizeof(storage));
     static VariableMap variables;
     static_assert(sizeof(Operation<&interpreter>) == sizeof(void *));
     static constexpr auto entries = CombineOperations(CoreOperations<&variables, &interpreter>,
@@ -609,6 +610,7 @@ TEST(InterpreterTests, GroupWalkPreservesStateAcrossOverridesAndResets)
     variables.Initialize(9);
     Root program{};
     ASSERT_TRUE(interpreter.Load(image.words.data(), image.bytes(), image.operations(), entries.data(), entries.size(), &program, 1));
+    const size_t stateBytes = interpreter.StateBytes();
     Operation<&interpreter> run{program.Address};
     run.Execute();
     EXPECT_EQ(2u, interpreter.InstanceCount());
@@ -628,6 +630,7 @@ TEST(InterpreterTests, GroupWalkPreservesStateAcrossOverridesAndResets)
     ASSERT_TRUE(interpreter.Override(image.at(state), &gain, sizeof(gain)));
     run.Execute();
     EXPECT_EQ(3u, interpreter.InstanceCount());
+    EXPECT_EQ(stateBytes, interpreter.StateBytes());
     EXPECT_FLOAT_EQ(4, Sink::last);
     EXPECT_FLOAT_EQ(20, float(*variables.Get(4)));
     EXPECT_FLOAT_EQ(1, float(*variables.Get(8)));
@@ -700,8 +703,8 @@ TEST(InterpreterTests, FailedResourceConstructionReleasesEarlierInstances)
 {
     static Interpreter interpreter;
     static constexpr auto resources = MakeOperations(
-        BindResource<Resource>(1, 0, [](const void *) -> void * { return new Resource; }),
-        BindResource<Resource>(2, 0, [](const void *) -> void * { return nullptr; }),
+        BindResource<Resource>(1, 0, [](StateArena &arena, const void *) -> void * { return arena.Create<Resource>(); }),
+        BindResource<Resource>(2, 0, [](StateArena &, const void *) -> void * { return nullptr; }),
         Bind<Operation_Group<&interpreter>>(10001));
     static constexpr uint32_t ids[] = {10001, 1, 2};
     const Instruction failed[] = {{0, 12}, {1, 4}, {2, 4}};
@@ -712,4 +715,99 @@ TEST(InterpreterTests, FailedResourceConstructionReleasesEarlierInstances)
     EXPECT_EQ(0, Resource::live);
     EXPECT_EQ(nullptr, root.Address);
     EXPECT_EQ(0u, interpreter.InstanceCount());
+}
+
+TEST(InterpreterTests, FixedStateFitsExactlyAndRejectsOverflowBeforeConstruction)
+{
+    constexpr auto entry = Bind<LifecycleOperation>(1);
+    const struct
+    {
+        Instruction instruction{0, 8};
+        LifecycleConfig config{7};
+    } image;
+    VariableMap variables;
+    Root root{{1, 0}};
+    auto load = [&](Interpreter &interpreter, uint32_t count = 2) {
+        return interpreter.Load(&image, sizeof(image), {&entry.Id, 1}, &entry, 1, &root, 1, &variables, count);
+    };
+
+    Interpreter dynamic;
+    ASSERT_TRUE(load(dynamic));
+    const size_t bytes = dynamic.StateBytes();
+    EXPECT_EQ(bytes, dynamic.StateCapacity());
+    dynamic.Clear();
+    ASSERT_EQ(0, LifecycleOperation::active);
+
+    alignas(std::max_align_t) uint8_t storage[256];
+    ASSERT_LT(bytes, sizeof(storage));
+    std::memset(storage, 0xa5, sizeof(storage));
+    Interpreter small(storage, bytes - 1);
+    LifecycleOperation::constructed = LifecycleOperation::initialized = 0;
+    EXPECT_FALSE(load(small));
+    EXPECT_FALSE(load(small, UINT32_MAX));
+    EXPECT_EQ(nullptr, root.Address);
+    EXPECT_EQ(nullptr, variables.Get(1));
+    EXPECT_EQ(0u, small.StateBytes());
+    EXPECT_EQ(0, LifecycleOperation::constructed);
+    EXPECT_EQ(0, LifecycleOperation::initialized);
+    for (auto byte : storage) EXPECT_EQ(0xa5, byte);
+
+    Interpreter exact(storage, bytes);
+    for (int i = 0; i < 3; ++i)
+    {
+        ASSERT_TRUE(load(exact));
+        EXPECT_EQ(bytes, exact.StateBytes());
+        EXPECT_EQ(storage, reinterpret_cast<uint8_t *>(variables.Get(1)));
+        EXPECT_EQ(VOID, variables.Get(2)->Type);
+        struct Large { uint8_t data[64]; };
+        *variables.Get(2) = Large{};
+        EXPECT_EQ(1, LifecycleOperation::active);
+    }
+    exact.Clear();
+    EXPECT_EQ(0, LifecycleOperation::active);
+    EXPECT_EQ(nullptr, variables.Get(1));
+    EXPECT_EQ(0u, exact.StateBytes());
+    EXPECT_EQ(bytes, exact.StateCapacity());
+    EXPECT_EQ(0xa5, storage[bytes]);
+}
+
+TEST(InterpreterTests, ArenaAlignsMixedInstancesAndPreservesTheirAddresses)
+{
+    struct Byte
+    {
+        uint8_t value = 0;
+        void Execute() { ++value; }
+    };
+    static const void *address;
+    struct alignas(std::max_align_t) Aligned
+    {
+        unsigned calls = 0;
+        unsigned Execute() { address = this; return ++calls; }
+    };
+    alignas(std::max_align_t) static uint8_t storage[512];
+    static Interpreter interpreter(storage, sizeof(storage));
+    static constexpr auto entries = MakeOperations(Bind<Byte>(1), Bind<Aligned>(2));
+    static constexpr uint32_t ids[] = {1, 2};
+    const Instruction image[] = {{0, 4}, {1, 4}};
+    Root roots[] = {{{}}, {{1, 0}}};
+    ASSERT_TRUE(interpreter.Load(image, sizeof(image), {ids, 2}, entries.data(), entries.size(), roots, 2));
+    Operation<&interpreter> operation{roots[1].Address};
+    EXPECT_EQ(1u, operation.Execute<unsigned>());
+    const auto first = reinterpret_cast<uintptr_t>(address);
+    EXPECT_EQ(0u, first % alignof(Aligned));
+    EXPECT_LT(first - reinterpret_cast<uintptr_t>(storage), interpreter.StateBytes());
+    EXPECT_EQ(2u, operation.Execute<unsigned>());
+    EXPECT_EQ(first, reinterpret_cast<uintptr_t>(address));
+    interpreter.Clear();
+}
+
+TEST(InterpreterTests, ArenaRejectsSizeOverflowAndDoesNotConstructDuringMeasurement)
+{
+    StateArena layout;
+    Resource::created = 0;
+    EXPECT_EQ(nullptr, layout.Create<Resource>());
+    EXPECT_EQ(0, Resource::created);
+    EXPECT_EQ(sizeof(Resource), layout.Bytes());
+    EXPECT_EQ(nullptr, layout.Array<uint64_t>(SIZE_MAX));
+    EXPECT_FALSE(layout.Valid());
 }

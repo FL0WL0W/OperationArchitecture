@@ -1,6 +1,7 @@
 #pragma once
 
-#include "Variable.h"
+#include "VariableMap.h"
+#include "StateArena.h"
 #include "Operations/OperationSignature.h"
 #include <array>
 #include <atomic>
@@ -57,7 +58,7 @@ namespace OperationArchitecture
         uint32_t Id;
         OperationSignature (*Validate)(const Validation &);
         void (*Run)(const Instruction &instruction, void *instance, Variable **args);
-        void *(*Create)(const void *config) = nullptr;
+        void *(*Create)(StateArena &, const void *config) = nullptr;
         void (*Destroy)(void *instance) = nullptr;
         bool Persistent = false;
         ChildLayout Children = ChildLayout::None;
@@ -99,16 +100,25 @@ namespace OperationArchitecture
     class Interpreter
     {
     public:
-        // The instructions, operation IDs and registration table must outlive this load.
+        // Instructions, operation IDs, registration table and any variable map
+        // must remain valid until Clear.
         // Stop all readers before Load, Clear or changing a calibration.
         bool Load(const void *data, size_t bytes, OperationTable operations,
-                  const OperationEntry *entries, size_t count, Root *roots, size_t rootCount);
+                  const OperationEntry *entries, size_t count, Root *roots, size_t rootCount,
+                  VariableMap *variables = nullptr, uint32_t variableCount = 0);
         void Clear();
         ~Interpreter() { Clear(); }
+        // Supply max_align_t-aligned storage that outlives the interpreter.
+        // Without board storage, allocate one exact-sized block per load.
         Interpreter() = default;
+        Interpreter(void *storage, size_t capacity) : _storage(storage), _storageBytes(capacity) {}
         Interpreter(const Interpreter &) = delete;
         Interpreter &operator=(const Interpreter &) = delete;
 
+        // Variables, dispatch table, operation objects, auxiliary arrays and rows.
+        // Excludes transient callbacks and live overrides.
+        size_t StateBytes() const { return _stateBytes; }
+        size_t StateCapacity() const { return _storage ? _storageBytes : _stateBytes; }
         size_t InstanceCount() const { return _count; }
         // Borrow a validated, same-layout RAM configuration until reset/clear.
         bool Override(const Instruction *key, const void *config, size_t bytes);
@@ -135,10 +145,16 @@ namespace OperationArchitecture
         size_t _entryCount = 0;
         OperationTable _operations{};
         using Run = decltype(OperationEntry::Run);
-        std::unique_ptr<Run[]> _runs;
+        Run *_runs = nullptr;
+        void *_storage = nullptr;
+        size_t _storageBytes = 0;
+        size_t _stateBytes = 0;
+        std::unique_ptr<uint8_t[]> _owned;
+        VariableMap *_variables = nullptr;
         const uint8_t *_begin = nullptr;
         const uint8_t *_end = nullptr;
-        std::unique_ptr<InstanceRow[]> _rows;
+        InstanceRow *_rows = nullptr;
+        std::unique_ptr<InstanceRow[]> _overrideRows;
         size_t _count = 0;
         size_t _capacity = 0;
         static_assert(std::atomic<size_t>::is_always_lock_free, "Instance lookup must be lock-free in interrupts");
@@ -149,8 +165,9 @@ namespace OperationArchitecture
         const OperationEntry *Find(uint32_t index) const;
         size_t LowerBound(const Instruction *key, size_t first, size_t last) const;
         void *Visit(const Instruction *key) const;
-        bool Inspect(const Instruction *pc, const uint8_t *limit, size_t depth, size_t &instances) const;
-        OperationSignature Construct(const Instruction *pc);
+        bool Inspect(const Instruction *pc, const uint8_t *limit, size_t depth,
+                     size_t &instances, StateArena &layout) const;
+        OperationSignature Construct(const Instruction *pc, StateArena &arena);
         bool Initialize(const Instruction *pc, size_t &next);
         const OperationEntry *Calibration(const Instruction *key) const;
     };
