@@ -84,7 +84,11 @@ namespace OperationArchitecture
                 if constexpr (std::is_void_v<R>)
                     op.Execute(*args[I]...);
                 else
-                    Outputs<R>::Store(args, op.Execute(*args[Outputs<R>::Count + I]...));
+                {
+                    // Give packed return values a word-aligned buffer without weakening stricter alignment.
+                    alignas(R) alignas(4) R result = op.Execute(*args[Outputs<R>::Count + I]...);
+                    Outputs<R>::Store(args, std::move(result));
+                }
             }
             static void Call(Op &op, Variable **args)
             {

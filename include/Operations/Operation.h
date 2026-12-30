@@ -14,7 +14,7 @@ namespace OperationArchitecture
         {
             static constexpr size_t Count = 1;
             static R Load(Variable *values) { return static_cast<R>(std::move(values[0])); }
-            static void Store(Variable **args, R value) { *args[0] = std::move(value); }
+            static void Store(Variable **args, R &&value) { *args[0] = std::move(value); }
         };
         template<> struct Outputs<void> { static constexpr size_t Count = 0; };
         template<class... R> struct Outputs<std::tuple<R...>>
@@ -25,7 +25,7 @@ namespace OperationArchitecture
                 size_t i = 0;
                 return {static_cast<R>(std::move(values[i++]))...};
             }
-            static void Store(Variable **args, std::tuple<R...> result)
+            static void Store(Variable **args, std::tuple<R...> &&result)
             {
                 size_t i = 0;
                 std::apply([&](auto&&... values) { ((*args[i++] = std::move(values)), ...); }, result);
