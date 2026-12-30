@@ -796,6 +796,63 @@ namespace UnitTests
 		ASSERT_EQ(result, Variable(-10));
 	}
 
+	TEST(VariableTests, MixedArithmeticCanReuseAnInput)
+	{
+		Variable squirts = int8_t{2};
+		squirts = squirts - Variable(true);
+		ASSERT_EQ(squirts.Type, INT8);
+		EXPECT_EQ(squirts.INT8Value, 1);
+		squirts = squirts - Variable(false);
+		ASSERT_EQ(squirts.Type, INT8);
+		EXPECT_EQ(squirts.INT8Value, 1);
+
+		Variable value = 3.5f;
+		value = Variable(uint8_t{1}) + value;
+		ASSERT_EQ(value.Type, FLOAT);
+		EXPECT_FLOAT_EQ(value.FLOATValue, 4.5f);
+	}
+
+	TEST(VariableTests, IntegerResultsPreserveUnsignedRange)
+	{
+		const uint64_t high = uint64_t{1} << 63;
+		const Variable sum = Variable(int64_t{INT64_MAX}) + Variable(uint8_t{1});
+		ASSERT_EQ(sum.Type, UINT64);
+		EXPECT_EQ(sum.UINT64Value, high);
+
+		const Variable difference = Variable(high + 1) - Variable(true);
+		ASSERT_EQ(difference.Type, UINT64);
+		EXPECT_EQ(difference.UINT64Value, high);
+
+		const Variable product = Variable(uint32_t{UINT32_MAX}) * Variable(uint32_t{UINT32_MAX});
+		ASSERT_EQ(product.Type, UINT64);
+		EXPECT_EQ(product.UINT64Value, uint64_t{UINT32_MAX} * UINT32_MAX);
+
+		const Variable quotient = Variable(high) / Variable(uint8_t{1});
+		ASSERT_EQ(quotient.Type, UINT64);
+		EXPECT_EQ(quotient.UINT64Value, high);
+
+		const Variable zero = Variable(high) / Variable(uint8_t{0});
+		ASSERT_EQ(zero.Type, BOOLEAN);
+		EXPECT_FALSE(zero.BOOLEANValue);
+	}
+
+	TEST(VariableTests, DivisionKeepsLargeUnsignedDividends)
+	{
+		const Variable maximum = uint64_t{UINT64_MAX};
+		const Variable half = maximum / Variable(uint8_t{2});
+		ASSERT_EQ(half.Type, UINT64);
+		EXPECT_EQ(half.UINT64Value, uint64_t{INT64_MAX});
+
+		const Variable high = uint64_t{1} << 63;
+		const Variable third = high / Variable(int32_t{3});
+		ASSERT_EQ(third.Type, UINT64);
+		EXPECT_EQ(third.UINT64Value, (uint64_t{1} << 63) / 3);
+
+		const Variable ratio = maximum / high;
+		ASSERT_EQ(ratio.Type, UINT64);
+		EXPECT_EQ(ratio.UINT64Value, 1);
+	}
+
 	TEST(VariableTests, WhenImplicitConversion_ThenCorrectValueReturned)
 	{
 		Variable test = static_cast<uint8_t>(10);
@@ -870,5 +927,13 @@ namespace UnitTests
 		EXPECT_EQ(moved.Type, BIGOTHER);
 		EXPECT_EQ(moved.POINTERValue, storage);
 		EXPECT_EQ(original.Type, VOID);
+
+		Variable assigned(value);
+		assigned = static_cast<Variable &&>(moved);
+		EXPECT_EQ(assigned.Type, BIGOTHER);
+		EXPECT_EQ(assigned.POINTERValue, storage);
+		EXPECT_EQ(moved.Type, VOID);
+		for (const auto byte : moved.ValueArray)
+			EXPECT_EQ(byte, 0);
 	}
 }

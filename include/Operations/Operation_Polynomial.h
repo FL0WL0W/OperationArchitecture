@@ -1,7 +1,6 @@
 #pragma once
 
 #include "Operations/Binding.h"
-#include <cmath>
 
 namespace OperationArchitecture
 {
@@ -25,9 +24,10 @@ namespace OperationArchitecture
         {
             const auto &c = Configuration();
             const auto *a = c.Coefficients();
-            float value = a[0];
-            for (unsigned i = 1; i < c.Count; ++i)
-                value += a[i] * std::pow(x, static_cast<float>(i));
+            // Horner's method, starting with the highest power.
+            float value = a[c.Count - 1];
+            for (unsigned i = c.Count - 1; i > 0; --i)
+                value = value * x + a[i - 1];
             if (value < c.MinValue) return c.MinValue;
             if (value > c.MaxValue) return c.MaxValue;
             return value;

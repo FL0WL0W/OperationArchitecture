@@ -44,6 +44,21 @@ namespace UnitTests
 		ASSERT_FLOAT_EQ(150, static_cast<float>(_operation.Execute(100.0f)));
 	}
 
+	TEST_F(Operation_PolynomialTests, SingleCoefficientIsConstant)
+	{
+		const Image image{{-40, 150, 1, {}}, {7}};
+		Instance<Operation_Polynomial> operation{&image.config};
+		EXPECT_FLOAT_EQ(7, static_cast<float>(operation.Execute(-2.0f)));
+	}
+
+	TEST_F(Operation_PolynomialTests, CoefficientsAreStoredInAscendingPowerOrder)
+	{
+		const Image image{{-100, 100, 4, {}}, {1, -2, 3, -4}};
+		Instance<Operation_Polynomial> operation{&image.config};
+		EXPECT_FLOAT_EQ(49, static_cast<float>(operation.Execute(-2.0f)));
+		EXPECT_FLOAT_EQ(-23, static_cast<float>(operation.Execute(2.0f)));
+	}
+
 	TEST_F(Operation_PolynomialTests, WhenGettingValueBelowMinValue_ThenCorrectValueIsReturned)
 	{
 		ASSERT_FLOAT_EQ(-40, static_cast<float>(_operation.Execute(-100.0f)));

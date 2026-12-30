@@ -55,10 +55,7 @@ namespace OperationArchitecture
 
 		Variable(Variable &&variable) noexcept
 		{
-			Type = variable.Type;
-			std::memcpy(ValueArray, variable.ValueArray, sizeof(ValueArray));
-			variable.Type = VOID;
-			std::memset(variable.ValueArray, 0, sizeof(variable.ValueArray));
+			MoveFrom(variable);
 		}
 
         Variable()
@@ -94,10 +91,7 @@ namespace OperationArchitecture
 			if(this != &variable)
 			{
 				Release();
-				Type = variable.Type;
-				std::memcpy(ValueArray, variable.ValueArray, sizeof(ValueArray));
-				variable.Type = VOID;
-				std::memset(variable.ValueArray, 0, sizeof(variable.ValueArray));
+				MoveFrom(variable);
 			}
 			return *this;
 		}
@@ -125,6 +119,20 @@ namespace OperationArchitecture
 			Type = VOID;
 		}
 
+		// Keep fixed-size transfers visible to the optimizer in freestanding builds.
+		void CopyPayload(const Variable &variable) noexcept
+		{
+			__builtin_memcpy(ValueArray, variable.ValueArray, sizeof(ValueArray));
+		}
+
+		void MoveFrom(Variable &variable) noexcept
+		{
+			Type = variable.Type;
+			CopyPayload(variable);
+			variable.Type = VOID;
+			__builtin_memset(variable.ValueArray, 0, sizeof(variable.ValueArray));
+		}
+
 		void CopyFrom(const Variable &variable)
 		{
 			Type = variable.Type;
@@ -141,8 +149,10 @@ namespace OperationArchitecture
 				}
 			}
 			else
-				std::memcpy(ValueArray, variable.ValueArray, sizeof(ValueArray));
+				CopyPayload(variable);
 		}
+
+        bool Is64BitInteger() const { return Type == UINT64 || Type == INT64; }
 
 	public:
 
@@ -218,7 +228,7 @@ namespace OperationArchitecture
             }
         }
 
-        Variable operator+(Variable a) const
+        Variable operator+(const Variable &a) const
         {
             if(Type == BOOLEAN || a.Type == BOOLEAN)
             {
@@ -235,13 +245,16 @@ namespace OperationArchitecture
             {
                 return static_cast<float>(*this) + static_cast<float>(a);
             }
-            uint64_t preResult = static_cast<uint64_t>(*this) + static_cast<uint64_t>(a);
-            if(preResult > 9223372036854775807)
-                return static_cast<uint64_t>(preResult);
+            if(Is64BitInteger() || a.Is64BitInteger())
+            {
+                const uint64_t sum = static_cast<uint64_t>(*this) + static_cast<uint64_t>(a);
+                if(sum > INT64_MAX)
+                    return sum;
+            }
             int64_t result = static_cast<int64_t>(*this) + static_cast<int64_t>(a);
             return Int64ToVariable(result, Type);
         }
-        Variable operator-(Variable a) const
+        Variable operator-(const Variable &a) const
         {
             if(Type == BOOLEAN || a.Type == BOOLEAN)
             {
@@ -258,16 +271,16 @@ namespace OperationArchitecture
             {
                 return static_cast<float>(*this) - static_cast<float>(a);
             }
-            if(static_cast<uint64_t>(*this) > static_cast<uint64_t>(a))
+            if(Type == UINT64 && UINT64Value > INT64_MAX)
             {
-                uint64_t preResult = static_cast<uint64_t>(*this) - static_cast<uint64_t>(a);
-                if(preResult > 9223372036854775807)
-                    return static_cast<uint64_t>(preResult);
+                const uint64_t right = static_cast<uint64_t>(a);
+                if(UINT64Value > right && UINT64Value - right > INT64_MAX)
+                    return UINT64Value - right;
             }
             int64_t result = static_cast<int64_t>(*this) - static_cast<int64_t>(a);
             return Int64ToVariable(result, Type);
         }
-        Variable operator*(Variable a) const
+        Variable operator*(const Variable &a) const
         {
             if(Type == BOOLEAN || a.Type == BOOLEAN)
             {
@@ -284,13 +297,17 @@ namespace OperationArchitecture
             {
                 return static_cast<float>(*this) * static_cast<float>(a);
             }
-            uint64_t preResult = static_cast<uint64_t>(*this) * static_cast<uint64_t>(a);
-            if(preResult > 9223372036854775807)
-                return static_cast<uint64_t>(preResult);
+            // Of the narrower integer pairs, only two UINT32s can exceed INT64_MAX.
+            if(Is64BitInteger() || a.Is64BitInteger() || (Type == UINT32 && a.Type == UINT32))
+            {
+                const uint64_t product = static_cast<uint64_t>(*this) * static_cast<uint64_t>(a);
+                if(product > INT64_MAX)
+                    return product;
+            }
             int64_t result = static_cast<int64_t>(*this) * static_cast<int64_t>(a);
             return Int64ToVariable(result, Type);
         }
-        Variable operator/(Variable a) const
+        Variable operator/(const Variable &a) const
         {
             if(Type == BOOLEAN || a.Type == BOOLEAN)
             {
@@ -307,18 +324,20 @@ namespace OperationArchitecture
             {
                 return static_cast<float>(*this) / static_cast<float>(a);
             }
-            if(static_cast<uint64_t>(a) != 0)
+            // Keep the dividend unsigned even when the quotient fits in int64_t.
+            if(Type == UINT64 && UINT64Value > INT64_MAX)
             {
-                uint64_t preResult = static_cast<uint64_t>(*this) / static_cast<uint64_t>(a);
-                if(preResult > 9223372036854775807)
-                    return static_cast<uint64_t>(preResult);
+                const uint64_t divisor = static_cast<uint64_t>(a);
+                if(divisor != 0)
+                    return UINT64Value / divisor;
             }
-            if(static_cast<int64_t>(a) == 0)
+            const int64_t divisor = static_cast<int64_t>(a);
+            if(divisor == 0)
                 return false;
-            int64_t result = static_cast<int64_t>(*this) / static_cast<int64_t>(a);
+            int64_t result = static_cast<int64_t>(*this) / divisor;
             return Int64ToVariable(result, Type);
         }
-        Variable operator&(Variable a) const
+        Variable operator&(const Variable &a) const
         {
             if(Type == BIGOTHER || Type == OTHER || Type == POINTER ||
                 a.Type == BIGOTHER || a.Type == OTHER || a.Type == POINTER)
@@ -328,7 +347,7 @@ namespace OperationArchitecture
             ret.INT64Value &= a.INT64Value;
             return ret;
         }
-        Variable operator|(Variable a) const
+        Variable operator|(const Variable &a) const
         {
             if(Type == BIGOTHER || Type == OTHER || Type == POINTER ||
                 a.Type == BIGOTHER || a.Type == OTHER || a.Type == POINTER)
@@ -338,7 +357,7 @@ namespace OperationArchitecture
             ret.INT64Value |= a.INT64Value;
             return ret;
         }
-        bool operator==(Variable a) const
+        bool operator==(const Variable &a) const
         {
             if(Type == DOUBLE || a.Type == DOUBLE)
                 return static_cast<double>(*this) == static_cast<double>(a);
@@ -354,11 +373,11 @@ namespace OperationArchitecture
                 return static_cast<bool>(*this) == static_cast<bool>(a);
             return static_cast<int64_t>(*this) == static_cast<int64_t>(a);
         }
-        bool operator!=(Variable a) const
+        bool operator!=(const Variable &a) const
         {
             return !(*this == a);
         }
-        bool operator<(Variable a) const
+        bool operator<(const Variable &a) const
         {
             if(Type == DOUBLE || a.Type == DOUBLE)
                 return static_cast<double>(*this) < static_cast<double>(a);
@@ -374,15 +393,15 @@ namespace OperationArchitecture
                 return static_cast<bool>(0);
             return static_cast<int64_t>(*this) < static_cast<int64_t>(a);
         }
-        bool operator>(Variable a) const
+        bool operator>(const Variable &a) const
         {
             return a < *this;
         }
-        bool operator>=(Variable a) const
+        bool operator>=(const Variable &a) const
         {
             return !(*this < a);
         }
-        bool operator<=(Variable a) const
+        bool operator<=(const Variable &a) const
         {
             return !(a < *this);
         }
