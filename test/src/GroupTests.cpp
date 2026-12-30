@@ -10,7 +10,7 @@ TEST(GroupTests, ExecutesAllChildrenInOrderWithTheSameFrame)
     static Interpreter interpreter;
     static constexpr auto entries = MakeOperations(
         Bind<Operation_Group<&interpreter>>(10001), Bind<Operation_Add>(10010), Bind<Operation_Multiply>(10012));
-    Root root{3};
+    Root root{{1, 2}};
     ASSERT_TRUE(interpreter.Load(image, sizeof(image), entries.data(), entries.size(), &root, 1));
     Variable accumulator = 5;
     Variable operand = 2;

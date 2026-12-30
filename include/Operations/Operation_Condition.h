@@ -17,7 +17,10 @@ namespace OperationArchitecture
     {
         static constexpr ChildLayout Children = ChildLayout::Single;
 
-        size_t VariableCount(size_t childCount) const { return childCount + 1; }
+        OperationSignature Signature(OperationSignature child) const
+        {
+            return {child.NumberOfReturnVariables, child.NumberOfParameters + 1u, child.FirstReturn + 1u};
+        }
 
         void Execute(Variable **args) const
         {

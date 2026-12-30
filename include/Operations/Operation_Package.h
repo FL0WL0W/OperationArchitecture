@@ -30,7 +30,7 @@ namespace OperationArchitecture
 
         bool Valid(const Validation &validation) const
         {
-            const size_t childCount = validation.ChildVariableCount;
+            const size_t childCount = validation.ChildSignature.VariableCount();
             if (Configuration().Count() != childCount) return false;
             const auto *ids = Configuration().Ids();
             for (size_t i = 0; i < childCount; ++i)
@@ -38,13 +38,23 @@ namespace OperationArchitecture
             return true;
         }
 
-        size_t VariableCount(size_t childCount) const
+        OperationSignature Signature(OperationSignature child) const
         {
             const auto *ids = Configuration().Ids();
-            size_t forwarded = 0;
-            for (size_t i = 0; i < childCount; ++i)
-                if (!ids[i]) ++forwarded;
-            return forwarded;
+            size_t returns = 0;
+            size_t parameters = 0;
+            size_t firstReturn = 0;
+            for (size_t i = 0; i < child.VariableCount(); ++i)
+            {
+                if (ids[i]) continue;
+                if (child.IsReturn(i))
+                {
+                    if (!returns) firstReturn = parameters;
+                    ++returns;
+                }
+                else ++parameters;
+            }
+            return {returns, parameters, firstReturn};
         }
 
         void Execute(Variable **args) const

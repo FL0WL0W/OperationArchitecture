@@ -38,11 +38,11 @@ namespace
 TEST(Operation_StaticVariableTests, ChecksPayloadLengths)
 {
     const auto entry = Bind<Operation_StaticVariable>(10005);
-    EXPECT_EQ(1, entry.Validate({&scalar, sizeof(scalar)}));
-    EXPECT_EQ(1, entry.Validate({&small, sizeof(small)}));
-    EXPECT_EQ(1, entry.Validate({&large, sizeof(large)}));
-    EXPECT_EQ(-1, entry.Validate({&large, sizeof(large)-4}));
-    EXPECT_EQ(-1, entry.Validate({&small, sizeof(small)-4}));
+    EXPECT_EQ((OperationSignature{1, 0}), entry.Validate({&scalar, sizeof(scalar)}));
+    EXPECT_EQ((OperationSignature{1, 0}), entry.Validate({&small, sizeof(small)}));
+    EXPECT_EQ((OperationSignature{1, 0}), entry.Validate({&large, sizeof(large)}));
+    EXPECT_EQ(OperationSignature::Invalid(), entry.Validate({&large, sizeof(large)-4}));
+    EXPECT_EQ(OperationSignature::Invalid(), entry.Validate({&small, sizeof(small)-4}));
 }
 
 TEST(Operation_StaticVariableTests, ReturnsScalarAndStructuredValues)

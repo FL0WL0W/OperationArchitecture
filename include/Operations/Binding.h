@@ -56,16 +56,16 @@ namespace OperationArchitecture
         template<class Op, class C, class R, class... Args>
         struct Method<Op, R (C::*)(Args...) const> : Method<Op, R (*)(Args...)> {};
 
-        // Raw operations declare VariableCount or compute it from their config.
+        // Raw operations declare a signature or compute it from their config.
         template<class Op> struct Method<Op, void (*)(Variable **)>
         {
-            static constexpr size_t VariableCount = Op::VariableCount;
+            static constexpr OperationSignature Signature = Op::Signature;
             static void Call(Op &op, Variable **args) { op.Execute(args); }
         };
 
         template<class Op, class R, class... Args> struct Method<Op, R (*)(Args...)>
         {
-            static constexpr size_t VariableCount = Outputs<R>::Count + sizeof...(Args);
+            static constexpr OperationSignature Signature{Outputs<R>::Count, sizeof...(Args)};
             template<size_t... I>
             static void Invoke(Op &op, Variable **args, std::index_sequence<I...>)
             {
@@ -90,9 +90,9 @@ namespace OperationArchitecture
         template<class Op> constexpr bool HasContextValid<Op,
             std::void_t<decltype(std::declval<Op &>().Valid(std::declval<const Validation &>()))>> = true;
 
-        template<class Op, class = void> constexpr bool DynamicCount = false;
-        template<class Op> constexpr bool DynamicCount<Op,
-            std::void_t<decltype(std::declval<const Op &>().VariableCount())>> = true;
+        template<class Op, class = void> constexpr bool DynamicSignature = false;
+        template<class Op> constexpr bool DynamicSignature<Op,
+            std::void_t<decltype(std::declval<const Op &>().Signature())>> = true;
 
         template<class Op, class = void> constexpr bool HasCreate = false;
         template<class Op> constexpr bool HasCreate<Op, std::void_t<decltype(&Op::Create)>> = true;
@@ -104,8 +104,12 @@ namespace OperationArchitecture
         template<class Op, class = void> constexpr size_t PayloadSize = 0;
         template<class Op> constexpr size_t PayloadSize<Op, std::void_t<typename Op::Config>> = sizeof(typename Op::Config);
 
-        template<class Op, class = void> constexpr int ChildVariableCount = OperationEntry::None;
-        template<class Op> constexpr int ChildVariableCount<Op, std::void_t<decltype(Op::ChildVariableCount)>> = Op::ChildVariableCount;
+        template<class Op, class = void> constexpr bool HasChild = false;
+        template<class Op> constexpr bool HasChild<Op, std::void_t<decltype(Op::ChildSignature)>> = true;
+
+        template<class Op, class = void> constexpr bool ForwardsChild = false;
+        template<class Op> constexpr bool ForwardsChild<Op, std::void_t<decltype(Op::ChildSignature)>> =
+            std::is_same_v<decltype(Op::ChildSignature), const OperationEntry::Forward>;
 
         template<class Op>
         bool Valid(Op &op, const Validation &validation)
@@ -117,30 +121,31 @@ namespace OperationArchitecture
         }
 
         template<class Op>
-        int Validate(Op &op, const Validation &validation)
+        OperationSignature Validate(Op &op, const Validation &validation)
         {
             if constexpr (Configured<Op>)
             {
                 using C = typename Op::Config;
                 static_assert(alignof(C) <= alignof(Instruction));
-                if (!validation.Data || validation.Bytes < sizeof(C)) return -1;
+                if (!validation.Data || validation.Bytes < sizeof(C)) return OperationSignature::Invalid();
                 if constexpr (HasSizedValid<const C>)
                     static_assert(HasSizedValid<Op> || HasContextValid<Op>, "Pass the payload size to the config validator");
-                else if (validation.Bytes != ((sizeof(C) + 3) & ~size_t(3))) return -1;
+                else if (validation.Bytes != ((sizeof(C) + 3) & ~size_t(3))) return OperationSignature::Invalid();
             }
-            else if (validation.Bytes) return -1;
+            else if (validation.Bytes) return OperationSignature::Invalid();
 
-            if (!Valid(op, validation)) return -1;
-            if constexpr (ChildVariableCount<Op> >= 0)
-            {
-                if (validation.ChildVariableCount > size_t(Op::ChildVariableCount)) return -1;
-            }
-            if constexpr (ChildVariableCount<Op> == OperationEntry::Forward)
-                return int(validation.ChildVariableCount);
-            else if constexpr (DynamicCount<Op>)
-                return int(op.VariableCount());
+            if (!Valid(op, validation)) return OperationSignature::Invalid();
+            if constexpr (ForwardsChild<Op>)
+                return validation.ChildSignature;
             else
-                return int(Method<Op>::VariableCount);
+            {
+                if constexpr (HasChild<Op>)
+                {
+                    if (validation.ChildSignature != Op::ChildSignature) return OperationSignature::Invalid();
+                }
+                if constexpr (DynamicSignature<Op>) return op.Signature();
+                else return Method<Op>::Signature;
+            }
         }
 
         template<class Op> bool Initialize(Op &op)
@@ -177,14 +182,14 @@ namespace OperationArchitecture
     {
         OperationEntry entry{id,
             [](const Validation &validation) {
-                if (!validation.Instance) return -1;
+                if (!validation.Instance) return OperationSignature::Invalid();
                 return Binding::Validate(*static_cast<Op *>(validation.Instance), validation);
             },
             [](const Instruction &, void *instance, Variable **args) {
                 Binding::Method<Op>::Call(*static_cast<Op *>(instance), args);
             }, create, [](void *instance) { delete static_cast<Op *>(instance); }, true};
         entry.PayloadSize = bytes;
-        if constexpr (Binding::ChildVariableCount<Op> != OperationEntry::None)
+        if constexpr (Binding::HasChild<Op>)
             entry.Children = ChildLayout::Single;
         if constexpr (Binding::HasInitialize<Op>)
             entry.Initialize = [](const void *, void *instance) {
@@ -204,11 +209,11 @@ namespace OperationArchitecture
             entry.PayloadSize = 0;
             entry.Children = Op::Children;
             entry.Validate = [](const Validation &validation) {
-                if (!validation.Header) return -1;
+                if (!validation.Header) return OperationSignature::Invalid();
                 const typename Op::Config config{*validation.Header};
                 Instance<Op> operation(&config);
-                if (!Binding::Valid(operation, validation)) return -1;
-                return int(operation.VariableCount(validation.ChildVariableCount));
+                if (!Binding::Valid(operation, validation)) return OperationSignature::Invalid();
+                return operation.Signature(validation.ChildSignature);
             };
             entry.Run = [](const Instruction &instruction, void *, Variable **args) {
                 const typename Op::Config config{instruction};
@@ -255,7 +260,7 @@ namespace OperationArchitecture
                 entry.Create = [](const void *data) -> void * { return new (std::nothrow) Adapter(data); };
                 entry.Destroy = [](void *instance) { delete static_cast<Adapter *>(instance); };
             }
-            if constexpr (Binding::ChildVariableCount<Op> != OperationEntry::None)
+            if constexpr (Binding::HasChild<Op>)
             {
                 entry.Children = ChildLayout::Single;
                 entry.PayloadSize = Binding::PayloadSize<Op>;
@@ -271,7 +276,7 @@ namespace OperationArchitecture
                     }
                 };
             }
-            else if constexpr (Binding::Configured<Op> && Binding::ChildVariableCount<Op> == OperationEntry::None)
+            else if constexpr (Binding::Configured<Op> && !Binding::HasChild<Op>)
                 entry.Rebind = [](void *instance, const void *data) { static_cast<Adapter *>(instance)->Rebind(data); };
         }
         return entry;

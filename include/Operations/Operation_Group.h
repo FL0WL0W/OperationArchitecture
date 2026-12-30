@@ -19,7 +19,7 @@ namespace OperationArchitecture
     {
         static constexpr ChildLayout Children = ChildLayout::Sequence;
 
-        size_t VariableCount(size_t childCount) const { return childCount; }
+        OperationSignature Signature(OperationSignature child) const { return child; }
 
         void Execute(Variable **args) const
         {

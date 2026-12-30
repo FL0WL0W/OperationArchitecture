@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Variable.h"
+#include "Operations/OperationSignature.h"
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -33,7 +34,7 @@ namespace OperationArchitecture
         const void *Data;
         size_t Bytes;
         void *Instance = nullptr;
-        size_t ChildVariableCount = 0;
+        OperationSignature ChildSignature{};
         const Instruction *Header = nullptr;
     };
 
@@ -41,10 +42,9 @@ namespace OperationArchitecture
     {
         // A normal operation may consume a single embedded child following
         // its fixed payload. Forward means it passes its entire frame through.
-        static constexpr int None = -1;
-        static constexpr int Forward = -2;
+        struct Forward {};
         uint32_t Id;
-        int (*Validate)(const Validation &); // variable count, or -1
+        OperationSignature (*Validate)(const Validation &);
         void (*Run)(const Instruction &instruction, void *instance, Variable **args);
         void *(*Create)(const void *config) = nullptr;
         void (*Destroy)(void *instance) = nullptr;
@@ -74,7 +74,7 @@ namespace OperationArchitecture
 
     struct Root
     {
-        size_t VariableCount;
+        OperationSignature Signature;
         const Instruction *Address = nullptr;
     };
 
@@ -133,7 +133,7 @@ namespace OperationArchitecture
         size_t LowerBound(const Instruction *key, size_t first, size_t last) const;
         void *Visit(const Instruction *key) const;
         bool Inspect(const Instruction *pc, const uint8_t *limit, size_t depth, size_t &instances) const;
-        int Construct(const Instruction *pc);
+        OperationSignature Construct(const Instruction *pc);
         bool Initialize(const Instruction *pc, size_t &next);
         const OperationEntry *Calibration(const Instruction *key) const;
     };

@@ -8,7 +8,6 @@ namespace OperationArchitecture
     {
         // Bound recursive frames and the number of local Variable pointers.
         constexpr size_t MaxDepth = 16;
-        constexpr size_t MaxVariableCount = 255;
         const Instruction *At(const uint8_t *p) { return reinterpret_cast<const Instruction *>(p); }
         bool Before(const Instruction *a, const Instruction *b)
         {
@@ -132,7 +131,7 @@ namespace OperationArchitecture
 
     // Reserve rows in flash order. Validate children first so the parent knows
     // how many variables it must supply. No hardware has been initialized yet.
-    int Interpreter::Construct(const Instruction *pc)
+    OperationSignature Interpreter::Construct(const Instruction *pc)
     {
         const auto &entry = *Find(pc->Id);
         InstanceRow *row = nullptr;
@@ -141,25 +140,23 @@ namespace OperationArchitecture
             row = &_rows[_count++];
             *row = {pc, nullptr};
         }
-        size_t required = 0;
+        OperationSignature required;
         if (entry.Children != ChildLayout::None)
         {
             const auto *end = entry.ChildrenEnd(*pc);
             for (auto p = pc->Data() + entry.PayloadSize; p < end; p = At(p)->End())
             {
-                const int count = Construct(At(p));
-                if (count < 0) return -1;
-                required = std::max(required, size_t(count));
+                required = required.Merge(Construct(At(p)));
+                if (!required.Valid()) return required;
             }
         }
         if (row)
         {
             row->Value = entry.Create(pc->Data());
-            if (!row->Value) return -1;
+            if (!row->Value) return OperationSignature::Invalid();
         }
         const size_t bytes = entry.Children == ChildLayout::None ? pc->Size - sizeof(Instruction) : entry.PayloadSize;
-        const int count = entry.Validate({pc->Data(), bytes, row ? row->Value : nullptr, required, pc});
-        return count >= 0 && size_t(count) <= MaxVariableCount ? count : -1;
+        return entry.Validate({pc->Data(), bytes, row ? row->Value : nullptr, required, pc});
     }
 
     bool Interpreter::Initialize(const Instruction *pc, size_t &next)
@@ -203,8 +200,8 @@ namespace OperationArchitecture
         p = _begin;
         for (size_t i = 0; i < rootCount; ++i)
         {
-            const int count = Construct(At(p));
-            if (count < 0 || size_t(count) > roots[i].VariableCount) { Clear(); return false; }
+            const auto signature = Construct(At(p));
+            if (!signature.Valid() || signature != roots[i].Signature) { Clear(); return false; }
             p = At(p)->End();
         }
         size_t next = 0;
@@ -271,8 +268,8 @@ namespace OperationArchitecture
         const auto *entry = Calibration(key);
         if (!entry || !data || reinterpret_cast<uintptr_t>(data) % 4 ||
             bytes != key->Size - sizeof(Instruction)) return false;
-        const int count = entry->Validate({data, bytes});
-        if (count < 0 || count != entry->Validate({key->Data(), bytes})) return false;
+        const auto signature = entry->Validate({data, bytes});
+        if (!signature.Valid() || signature != entry->Validate({key->Data(), bytes})) return false;
         const size_t i = LowerBound(key, 0, _count);
         if (i < _count && _rows[i].Key == key)
         {

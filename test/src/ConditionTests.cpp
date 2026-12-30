@@ -18,7 +18,7 @@ namespace UnitTests
 
         void SetUp() override
         {
-            Root root{4};
+            Root root{{1, 3, 1}};
             ASSERT_TRUE(interpreter.Load(image, sizeof(image), entries.data(),
                 entries.size(), &root, 1));
         }
@@ -88,7 +88,7 @@ namespace UnitTests
             Bind<Operation_Condition<&interpreter>>(10023), Bind<Tracked>(50001));
         interpreter.Clear();
         image[1].Id = 50001;
-        Root root{1};
+        Root root{{0, 1}};
         ASSERT_TRUE(interpreter.Load(image, sizeof(image), tracked.data(), tracked.size(), &root, 1));
         EXPECT_EQ(1, live);
         interpreter.Clear();
@@ -97,7 +97,7 @@ namespace UnitTests
 
     TEST_F(ConditionTests, RejectsMissingConditionSlotOrChild)
     {
-        Root root{3};
+        Root root{{1, 2}};
         EXPECT_FALSE(interpreter.Load(image, sizeof(image), entries.data(),
             entries.size(), &root, 1));
         image[0].Size = 8;
@@ -110,7 +110,7 @@ namespace UnitTests
         static Interpreter interpreter;
         static constexpr auto entries = MakeOperations(
             Bind<Operation_StaticVariable>(10005), Bind<Operation_Condition<&interpreter>>(10023));
-        Root root{2};
+        Root root{{1, 1, 1}};
         struct
         {
             Instruction condition;

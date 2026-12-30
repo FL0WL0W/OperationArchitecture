@@ -15,7 +15,7 @@ TEST(PackageTests, CombinesBoundVariablesWithForwardedInputs)
     map.Initialize(2);
     static Interpreter interpreter;
     constexpr auto &entries = CoreOperations<&map, &interpreter>;
-    Root root{1};
+    Root root{{0, 1}};
     ASSERT_TRUE(interpreter.Load(&image, sizeof(image), entries.data(), entries.size(), &root, 1));
     Operation<&interpreter> operation{root.Address};
     *map.Get(2) = 20;
@@ -40,7 +40,7 @@ TEST(PackageTests, RejectsInvalidChildLengthSlotCountAndVariableId)
         Instruction add;
         uint32_t ids[3];
     } image{{10000, 28}, {10010, 8}, {1, 2, 3}};
-    Root root{1};
+    Root root{{0, 1}};
     auto load = [&] {
         return interpreter.Load(&image, image.package.Size, entries.data(), entries.size(), &root, 1);
     };

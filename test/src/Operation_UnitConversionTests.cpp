@@ -7,8 +7,8 @@ TEST(Operation_UnitConversionTests, ChecksTheCalibrationSize)
 {
     const Operation_UnitConversionConfig config{5, 5};
     const auto entry = Bind<Operation_UnitConversion>(10022);
-    EXPECT_EQ(2, entry.Validate({&config, sizeof(config)}));
-    EXPECT_EQ(-1, entry.Validate({&config, sizeof(float)}));
+    EXPECT_EQ((OperationSignature{1, 1}), entry.Validate({&config, sizeof(config)}));
+    EXPECT_EQ(OperationSignature::Invalid(), entry.Validate({&config, sizeof(float)}));
 }
 
 TEST(Operation_UnitConversionTests, AppliesMultiplierAndAdder)

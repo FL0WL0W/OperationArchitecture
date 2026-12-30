@@ -7,7 +7,7 @@ namespace
 {
     struct RawAdd
     {
-        static constexpr size_t VariableCount = 3;
+        static constexpr OperationSignature Signature{1, 2};
 
         void Execute(Variable **args) const
         {
@@ -21,9 +21,9 @@ TEST(InterpreterTests, RawExecuteUsesDeclaredVariableCountAndPreservesAliases)
     static Interpreter interpreter;
     static constexpr auto entry = Bind<RawAdd>(1);
     const Instruction instruction{entry.Id, 8};
-    Root root{2};
+    Root root{{1, 1}};
     EXPECT_FALSE(interpreter.Load(&instruction, sizeof(instruction), &entry, 1, &root, 1));
-    root.VariableCount = 3;
+    root.Signature = {1, 2};
     ASSERT_TRUE(interpreter.Load(&instruction, sizeof(instruction), &entry, 1, &root, 1));
     Operation<&interpreter> add{root.Address};
     Variable accumulator = 5;
@@ -40,7 +40,7 @@ TEST(InterpreterTests, IndependentCallsToStatelessMath)
     static Interpreter interpreter;
     static constexpr auto entries = MakeOperations(Bind<Operation_Add>(10010), Bind<Operation_Subtract>(10011));
     const Instruction config[] = {{10010, 8}, {10011, 8}};
-    Root roots[] = {{3}, {3}};
+    Root roots[] = {{{1, 2}}, {{1, 2}}};
     ASSERT_TRUE(interpreter.Load(config, sizeof(config), entries.data(), entries.size(), roots, 2));
     Variable result;
     Variable a = 5;
@@ -69,7 +69,7 @@ TEST(InterpreterTests, DispatchSkipsGapsAndIsRebuiltOnLoad)
         Bind<Operation_Add>(1), nullptr, Bind<Operation_Subtract>(3),
         Bind<Operation_Multiply>(4), Bind<Operation_Add>(UINT32_MAX));
     static_assert(entries.size() == 4);
-    Root root{3};
+    Root root{{1, 2}};
     for (uint32_t id : {0u, 2u, 5u, UINT32_MAX - 1})
     {
         const Instruction missing{id, 8};
@@ -78,7 +78,7 @@ TEST(InterpreterTests, DispatchSkipsGapsAndIsRebuiltOnLoad)
     }
 
     const Instruction image[] = {{1, 8}, {3, 8}, {4, 8}, {UINT32_MAX, 8}};
-    Root roots[] = {{3}, {3}, {3}, {3}};
+    Root roots[] = {{{1, 2}}, {{1, 2}}, {{1, 2}}, {{1, 2}}};
     ASSERT_TRUE(interpreter.Load(image, sizeof(image), entries.data(), entries.size(), roots, 4));
     const int expected[] = {7, 3, 10, 7};
     for (size_t i = 0; i < 4; ++i)
@@ -100,10 +100,10 @@ TEST(InterpreterTests, TypedCallsKeepOutputsBeforeInputs)
         }
     };
     static Interpreter interpreter;
-    static_assert(Binding::Method<Calculate>::VariableCount == 6);
+    static_assert(Binding::Method<Calculate>::Signature == OperationSignature{3, 3});
     static constexpr auto entry = Bind<Calculate>(50001);
     const Instruction instruction{entry.Id, 8};
-    Root root{6};
+    Root root{{3, 3}};
     ASSERT_TRUE(interpreter.Load(&instruction, sizeof(instruction), &entry, 1, &root, 1));
     Operation<&interpreter> operation{root.Address};
     const auto [result, negative, offset] = operation.Execute<float, bool, int32_t>(-1.5f, uint8_t{4}, 7);
@@ -148,7 +148,7 @@ TEST(InterpreterTests, InlineOperationsUseTheirRegisteredIdsAndVariableMaps)
     *secondMap.Get(1) = false;
     *secondMap.Get(2) = 7;
     *secondMap.Get(3) = 20;
-    Root root{1};
+    Root root{{0, 1}};
     ASSERT_TRUE(first.Load(&image, sizeof(image), a.data(), a.size(), &root, 1));
     ASSERT_TRUE(second.Load(&image, sizeof(image), b.data(), b.size(), &root, 1));
     Operation<&first>{root.Address}.Execute(2);
@@ -186,7 +186,7 @@ TEST(InterpreterTests, EveryLookupWorksAfterAnyOtherLookupOrRowChange)
     for (uint32_t i = 0; i < count; ++i)
     {
         image[i] = {{1, sizeof(Item)}, i};
-        roots[i] = {1};
+        roots[i] = {{1, 0}};
         overrides[i] = i + 100;
     }
     ASSERT_TRUE(interpreter.Load(image, sizeof(image), &entry, 1, roots, count));
@@ -236,7 +236,7 @@ TEST(InterpreterTests, GroupResumesAfterNestedCallMovesCursorPastItsChildren)
     static constexpr auto entries = MakeOperations(
         Bind<Operation_Group<&interpreter>>(1), Bind<Counter>(2), Bind<InvokeCallback>(3));
     const Instruction image[] = {{1, 32}, {2, 8}, {3, 8}, {2, 8}, {2, 8}};
-    Root roots[] = {{1}, {1}};
+    Root roots[] = {{{1, 0}}, {{1, 0}}};
     ASSERT_TRUE(interpreter.Load(image, sizeof(image), entries.data(), entries.size(), roots, 2));
     Operation<&interpreter> group{roots[0].Address};
     callback = {roots[1].Address};
@@ -296,7 +296,7 @@ TEST(InterpreterTests, ValidatesAllRootsBeforeInitializationAndReusesTheValidate
         LifecycleConfig config;
     };
     Item image[] = {{{1, 12}, {7}}, {{1, 12}, {-1}}, {{1, 12}, {9}}};
-    Root roots[] = {{1}, {1}, {1}};
+    Root roots[] = {{{1, 0}}, {{1, 0}}, {{1, 0}}};
     auto load = [&] {
         LifecycleOperation::constructed = 0;
         LifecycleOperation::destroyed = 0;
@@ -341,7 +341,7 @@ TEST(InterpreterTests, OverrideValidatesTheProposedConfigBeforeRebinding)
         Instruction instruction;
         LifecycleConfig config;
     } image{{1, 12}, {10}};
-    Root root{1};
+    Root root{{1, 0}};
     ASSERT_TRUE(interpreter.Load(&image, sizeof(image), &entry, 1, &root, 1));
     Operation<&interpreter> read{root.Address};
     const LifecycleConfig good{42};
@@ -350,4 +350,82 @@ TEST(InterpreterTests, OverrideValidatesTheProposedConfigBeforeRebinding)
     EXPECT_FALSE(interpreter.Override(root.Address, &bad, sizeof(bad)));
     EXPECT_EQ(42, read.Execute<int>());
     interpreter.Clear();
+}
+
+TEST(InterpreterTests, EqualCountsCannotSwapInputsAndOutputs)
+{
+    struct Source { int Execute() { return 42; } };
+    struct Sink { void Execute(int) {} };
+    static Interpreter interpreter;
+    static constexpr auto entries = MakeOperations(
+        Bind<Operation_Group<&interpreter>>(1), Bind<Source>(2), Bind<Sink>(3));
+    const Instruction image[] = {{1, 24}, {2, 8}, {3, 8}};
+    Root root{{1, 0}};
+    EXPECT_FALSE(interpreter.Load(image + 2, 8, entries.data(), entries.size(), &root, 1));
+    EXPECT_FALSE(interpreter.Load(image, sizeof(image), entries.data(), entries.size(), &root, 1));
+    root.Signature = {0, 1};
+    EXPECT_FALSE(interpreter.Load(image + 1, 8, entries.data(), entries.size(), &root, 1));
+    EXPECT_FALSE(interpreter.Load(image, sizeof(image), entries.data(), entries.size(), &root, 1));
+}
+
+TEST(InterpreterTests, OverrideCannotChangeDirectionsOrOverflowTheArgumentLimit)
+{
+    struct Raw : ConfiguredOperation<uint32_t>
+    {
+        OperationSignature Signature() const
+        {
+            return Configuration() ? OperationSignature{0, Configuration()} : OperationSignature{1, 0};
+        }
+        void Execute(Variable **) {}
+    };
+    static Interpreter interpreter;
+    static constexpr auto entries = MakeOperations(Bind<Raw>(1), Bind<Operation_Condition<&interpreter>>(2));
+    struct
+    {
+        Instruction condition;
+        Instruction raw;
+        uint32_t count;
+    } image{{2, 20}, {1, 12}, 0};
+    Root root{{1, 0}};
+    ASSERT_TRUE(interpreter.Load(&image.raw, 12, entries.data(), entries.size(), &root, 1));
+    const uint32_t one = 1;
+    EXPECT_FALSE(interpreter.Override(root.Address, &one, sizeof(one)));
+    EXPECT_EQ(0u, interpreter.InstanceCount());
+    interpreter.Clear();
+    root.Signature = {0, 255};
+    image.count = 255;
+    ASSERT_TRUE(interpreter.Load(&image.raw, 12, entries.data(), entries.size(), &root, 1));
+    EXPECT_FALSE(interpreter.Load(&image, sizeof(image), entries.data(), entries.size(), &root, 1));
+    image.count = 256;
+    EXPECT_FALSE(interpreter.Load(&image.raw, 12, entries.data(), entries.size(), &root, 1));
+}
+
+TEST(InterpreterTests, PackagesPreserveConditionalReturnPosition)
+{
+    static Interpreter interpreter;
+    static VariableMap variables;
+    constexpr auto &entries = CoreOperations<&variables, &interpreter>;
+    struct
+    {
+        Instruction package;
+        Instruction condition;
+        Instruction add;
+        uint32_t ids[4];
+    } image{{10000, 40}, {10023, 16}, {10010, 8}, {1, 0, 2, 3}};
+    variables.Initialize(3);
+    *variables.Get(1) = true;
+    *variables.Get(2) = 7;
+    *variables.Get(3) = 8;
+    Root root{{1, 0}};
+    auto load = [&] { return interpreter.Load(&image, sizeof(image), entries.data(), entries.size(), &root, 1); };
+    ASSERT_TRUE(load());
+    EXPECT_EQ(15, Operation<&interpreter>{root.Address}.Execute<int>());
+    interpreter.Clear();
+    image.ids[0] = 0;
+    root.Signature = {1, 1};
+    EXPECT_FALSE(load());
+    root.Signature = {1, 1, 1};
+    EXPECT_TRUE(load());
+    interpreter.Clear();
+    variables.Clear();
 }
