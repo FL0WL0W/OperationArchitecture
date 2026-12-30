@@ -27,8 +27,9 @@ namespace OperationArchitecture
             const auto *end = Configuration().End();
             while (child.Address != end)
             {
+                const auto *next = child.Address->Next();
                 child.Execute(args);
-                child.Address = child.Address->Next();
+                child.Address = next;
             }
         }
     };

@@ -34,6 +34,24 @@ namespace UnitTests
 		ASSERT_FALSE(_image.config.Valid(sizeof(_image) - sizeof(float)));
 	}
 
+	TEST_F(Operation_LookupTableTests, ReadsWideCellsAtWordAlignedOffsets)
+	{
+		alignas(8) struct
+		{
+			Instruction header;
+			Operation_LookupTableConfig config;
+			float axis[2];
+			uint32_t padding;
+			uint32_t cells[4];
+		} image{{0, 36}, {2, DOUBLE, 0}, {0, 1}, 0, {}};
+		const double values[] = {2.5, 5.0};
+		std::memcpy(image.cells, values, sizeof(values));
+		ASSERT_EQ(4u, reinterpret_cast<uintptr_t>(image.cells) % 8);
+		ASSERT_TRUE(image.config.Valid(sizeof(image) - sizeof(Instruction)));
+		Instance<Operation_LookupTable> operation{&image.config};
+		EXPECT_DOUBLE_EQ(3.75, static_cast<double>(operation.Execute(0.5f)));
+	}
+
 	TEST_F(Operation_LookupTableTests, RejectsUnsortedAxis)
 	{
 		Image image = _image;

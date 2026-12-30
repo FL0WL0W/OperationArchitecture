@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Operations/OperationRegistry.h"
+#include <algorithm>
 #include <cstring>
 #include <initializer_list>
 #include <vector>
@@ -9,6 +10,12 @@
 struct InstructionImage
 {
     std::vector<uint32_t> words;
+    std::vector<uint32_t> operationIds;
+
+    OperationArchitecture::OperationTable operations() const
+    {
+        return {operationIds.data(), operationIds.size()};
+    }
 
     template<class T> void append(const T &value)
     {
@@ -20,11 +27,18 @@ struct InstructionImage
     size_t open(uint32_t id)
     {
         const auto i = words.size();
-        words.insert(words.end(), {id, 0});
+        const auto it = std::find(operationIds.begin(), operationIds.end(), id);
+        const auto index = static_cast<uint16_t>(it - operationIds.begin());
+        if (it == operationIds.end()) operationIds.push_back(id);
+        words.push_back(OperationArchitecture::Instruction{index, 0}.Word);
         return i;
     }
 
-    void close(size_t i) { words[i + 1] = (words.size() - i) * sizeof(uint32_t); }
+    void close(size_t i)
+    {
+        const auto size = static_cast<uint32_t>((words.size() - i) * sizeof(uint32_t));
+        words[i] = OperationArchitecture::Instruction{at(i)->Index(), size}.Word;
+    }
 
     size_t leaf(uint32_t id)
     {

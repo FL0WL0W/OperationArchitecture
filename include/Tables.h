@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <type_traits>
 
 namespace OperationArchitecture::Tables
@@ -19,7 +20,7 @@ namespace OperationArchitecture::Tables
     inline bool Valid(const void *data, size_t bytes, size_t axes, size_t cells, VariableType type)
     {
         if (!cells || type < UINT8 || type > BOOLEAN) return false;
-        if (reinterpret_cast<uintptr_t>(data) % VariableTypeAlignOf(type)) return false;
+        if (reinterpret_cast<uintptr_t>(data) % alignof(uint32_t)) return false;
         const size_t end = Offset(axes, type) + VariableTypeSizeOf(type) * cells;
         return ((end + 3) & ~size_t(3)) == bytes;
     }
@@ -31,6 +32,23 @@ namespace OperationArchitecture::Tables
         return true;
     }
 
+    // A packed instruction can put an eight-byte cell on a four-byte boundary.
+    // Copy only the cells selected by interpolation, keeping ordinary reads direct.
+    template<class T> struct WideCell
+    {
+        uint32_t Words[2];
+    };
+
+    template<class T> T Read(const T &cell) { return cell; }
+
+    template<class T> T Read(const WideCell<T> &cell)
+    {
+        static_assert(sizeof(T) == sizeof(cell));
+        T value;
+        std::memcpy(&value, cell.Words, sizeof(value));
+        return value;
+    }
+
     template<class C, class F> Variable Lookup(const C &c, F interpolate)
     {
         switch (c.TableType)
@@ -38,13 +56,13 @@ namespace OperationArchitecture::Tables
         case UINT8: return interpolate(c.template Table<uint8_t>());
         case UINT16: return interpolate(c.template Table<uint16_t>());
         case UINT32: return interpolate(c.template Table<uint32_t>());
-        case UINT64: return interpolate(c.template Table<uint64_t>());
+        case UINT64: return interpolate(c.template Table<WideCell<uint64_t>>());
         case INT8: return interpolate(c.template Table<int8_t>());
         case INT16: return interpolate(c.template Table<int16_t>());
         case INT32: return interpolate(c.template Table<int32_t>());
-        case INT64: return interpolate(c.template Table<int64_t>());
+        case INT64: return interpolate(c.template Table<WideCell<int64_t>>());
         case FLOAT: return interpolate(c.template Table<float>());
-        case DOUBLE: return interpolate(c.template Table<double>());
+        case DOUBLE: return interpolate(c.template Table<WideCell<double>>());
         case BOOLEAN: return interpolate(c.template Table<bool>());
         default: return {};
         }
@@ -99,32 +117,33 @@ namespace OperationArchitecture::Tables
     }
 
     template<class T>
-    T InterpolateTable1(InterpolationResponse x, const T *table)
+    auto InterpolateTable1(InterpolationResponse x, const T *table)
     {
-        return InterpolatedValue<T>(table[x.IndexL] * (1 - x.Multiplier)
-                                  + table[x.IndexH] * x.Multiplier);
+        using Value = decltype(Read(table[0]));
+        return InterpolatedValue<Value>(Read(table[x.IndexL]) * (1 - x.Multiplier)
+                                      + Read(table[x.IndexH]) * x.Multiplier);
     }
 
     template<class T>
-    T InterpolateTable1(float value, const float *axis, uint8_t resolution, const T *table)
+    auto InterpolateTable1(float value, const float *axis, uint8_t resolution, const T *table)
     {
         return InterpolateTable1(Interpolate(value, axis, resolution), table);
     }
 
     template<class T>
-    T InterpolateTable2(InterpolationResponse x, uint8_t resolutionX, InterpolationResponse y, const T *table)
+    auto InterpolateTable2(InterpolationResponse x, uint8_t resolutionX, InterpolationResponse y, const T *table)
     {
         const auto *low = table + resolutionX * y.IndexL;
         const auto *high = table + resolutionX * y.IndexH;
-        return InterpolatedValue<T>(
-            low[x.IndexL] * (1 - x.Multiplier) * (1 - y.Multiplier)
-          + low[x.IndexH] * x.Multiplier * (1 - y.Multiplier)
-          + high[x.IndexL] * (1 - x.Multiplier) * y.Multiplier
-          + high[x.IndexH] * x.Multiplier * y.Multiplier);
+        return InterpolatedValue<decltype(Read(table[0]))>(
+            Read(low[x.IndexL]) * (1 - x.Multiplier) * (1 - y.Multiplier)
+          + Read(low[x.IndexH]) * x.Multiplier * (1 - y.Multiplier)
+          + Read(high[x.IndexL]) * (1 - x.Multiplier) * y.Multiplier
+          + Read(high[x.IndexH]) * x.Multiplier * y.Multiplier);
     }
 
     template<class T>
-    T InterpolateTable2(float valueX, const float *axisX, uint8_t resolutionX,
+    auto InterpolateTable2(float valueX, const float *axisX, uint8_t resolutionX,
                         float valueY, const float *axisY, uint8_t resolutionY, const T *table)
     {
         return InterpolateTable2(Interpolate(valueX, axisX, resolutionX), resolutionX,

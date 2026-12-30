@@ -14,18 +14,29 @@ namespace OperationArchitecture
     // this header, the payload, any children and final word padding.
     struct Instruction
     {
-        uint32_t Id;
-        uint32_t Size;
+        // The high 12 bits select the operation. The low 20 count 4-byte words.
+        static constexpr uint32_t IndexBits = 12;
+        static constexpr uint32_t SizeBits = 32 - IndexBits;
+        static constexpr uint32_t MaxOperations = 1u << IndexBits;
+        static constexpr uint32_t MaxWords = (1u << SizeBits) - 1;
+        uint32_t Word;
+
+        Instruction() = default;
+        constexpr Instruction(uint16_t index, uint32_t bytes)
+            : Word((uint32_t{index} << SizeBits) | (bytes / 4)) {}
+
+        constexpr uint16_t Index() const { return Word >> SizeBits; }
+        constexpr uint32_t Size() const { return (Word & MaxWords) * 4; }
 
         const uint8_t *Data() const { return reinterpret_cast<const uint8_t *>(this + 1); }
-        const uint8_t *End() const { return reinterpret_cast<const uint8_t *>(this) + Size; }
+        const uint8_t *End() const { return reinterpret_cast<const uint8_t *>(this) + Size(); }
         const Instruction *Next() const { return reinterpret_cast<const Instruction *>(End()); }
         const Instruction *Child(size_t offset = 0) const
         {
             return reinterpret_cast<const Instruction *>(Data() + offset);
         }
     };
-    static_assert(sizeof(Instruction) == 8);
+    static_assert(sizeof(Instruction) == 4);
 
     enum class ChildLayout : uint8_t { None, Single, Sequence, SingleWithTrailingData };
 
@@ -72,6 +83,13 @@ namespace OperationArchitecture
         return result;
     }
 
+    // The tune owns this table. Instruction indices are zero-based.
+    struct OperationTable
+    {
+        const uint32_t *Ids;
+        size_t Count;
+    };
+
     struct Root
     {
         OperationSignature Signature;
@@ -81,10 +99,10 @@ namespace OperationArchitecture
     class Interpreter
     {
     public:
-        // The tune and registration table must outlive this load.
+        // The instructions, operation IDs and registration table must outlive this load.
         // Stop all readers before Load, Clear or changing a calibration.
-        bool Load(const void *data, size_t bytes, const OperationEntry *entries, size_t count,
-                  Root *roots, size_t rootCount);
+        bool Load(const void *data, size_t bytes, OperationTable operations,
+                  const OperationEntry *entries, size_t count, Root *roots, size_t rootCount);
         void Clear();
         ~Interpreter() { Clear(); }
         Interpreter() = default;
@@ -98,7 +116,14 @@ namespace OperationArchitecture
 
     private:
         template<const Interpreter *Owner> friend struct Operation;
-        void Execute(const Instruction *pc, Variable **args) const;
+        void Execute(const Instruction *pc, Variable **args) const
+        {
+            if (!pc || !_ready) return;
+            const auto index = pc->Index();
+            if (index >= _operations.Count) return;
+            _runs[index](*pc, Visit(pc), args);
+        }
+
         struct InstanceRow
         {
             const Instruction *Key;
@@ -106,16 +131,11 @@ namespace OperationArchitecture
         };
         static_assert(sizeof(InstanceRow) == 2 * sizeof(void *));
 
-        // One entry per distinct instruction ID in the loaded tune.
-        struct RunEntry
-        {
-            uint32_t Id;
-            decltype(OperationEntry::Run) Run;
-        };
         const OperationEntry *_entries = nullptr;
         size_t _entryCount = 0;
-        std::unique_ptr<RunEntry[]> _runs;
-        size_t _runCount = 0;
+        OperationTable _operations{};
+        using Run = decltype(OperationEntry::Run);
+        std::unique_ptr<Run[]> _runs;
         const uint8_t *_begin = nullptr;
         const uint8_t *_end = nullptr;
         std::unique_ptr<InstanceRow[]> _rows;
@@ -125,12 +145,11 @@ namespace OperationArchitecture
         mutable std::atomic<size_t> _cursor{0};
         bool _ready = false;
 
-        bool LoadRegistry(const OperationEntry *entries, size_t count);
-        bool BuildDispatch(size_t rootCount, size_t &instances);
-        const OperationEntry *Find(uint32_t id) const;
+        bool LoadRegistry(const OperationEntry *entries, size_t count, OperationTable operations);
+        const OperationEntry *Find(uint32_t index) const;
         size_t LowerBound(const Instruction *key, size_t first, size_t last) const;
         void *Visit(const Instruction *key) const;
-        bool Inspect(const Instruction *pc, const uint8_t *limit, size_t depth, size_t &instances, bool *used) const;
+        bool Inspect(const Instruction *pc, const uint8_t *limit, size_t depth, size_t &instances) const;
         OperationSignature Construct(const Instruction *pc);
         bool Initialize(const Instruction *pc, size_t &next);
         const OperationEntry *Calibration(const Instruction *key) const;

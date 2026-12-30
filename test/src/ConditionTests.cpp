@@ -11,7 +11,8 @@ namespace UnitTests
         inline static Interpreter interpreter;
         static constexpr auto entries = MakeOperations(
             Bind<Operation_Add>(10010), Bind<Operation_Condition<&interpreter>>(10023));
-        Instruction image[2]{{10023, 16}, {10010, 8}};
+        uint32_t ids[2]{10023, 10010};
+        Instruction image[2]{{0, 8}, {1, 4}};
         Operation<&interpreter> operation{image};
 
         void TearDown() override { interpreter.Clear(); }
@@ -19,7 +20,7 @@ namespace UnitTests
         void SetUp() override
         {
             Root root{{1, 3, 1}};
-            ASSERT_TRUE(interpreter.Load(image, sizeof(image), entries.data(),
+            ASSERT_TRUE(interpreter.Load(image, sizeof(image), {ids, 2}, entries.data(),
                 entries.size(), &root, 1));
         }
     };
@@ -87,9 +88,9 @@ namespace UnitTests
         static constexpr auto tracked = MakeOperations(
             Bind<Operation_Condition<&interpreter>>(10023), Bind<Tracked>(50001));
         interpreter.Clear();
-        image[1].Id = 50001;
+        ids[1] = 50001;
         Root root{{0, 1}};
-        ASSERT_TRUE(interpreter.Load(image, sizeof(image), tracked.data(), tracked.size(), &root, 1));
+        ASSERT_TRUE(interpreter.Load(image, sizeof(image), {ids, 2}, tracked.data(), tracked.size(), &root, 1));
         EXPECT_EQ(1, live);
         interpreter.Clear();
         EXPECT_EQ(0, live);
@@ -98,14 +99,14 @@ namespace UnitTests
     TEST_F(ConditionTests, RejectsMissingConditionSlotOrChild)
     {
         Root root{{1, 2}};
-        EXPECT_FALSE(interpreter.Load(image, sizeof(image), entries.data(),
+        EXPECT_FALSE(interpreter.Load(image, sizeof(image), {ids, 2}, entries.data(),
             entries.size(), &root, 1));
-        image[0].Size = 8;
-        EXPECT_FALSE(interpreter.Load(image, 8, entries.data(),
+        image[0] = {0, 4};
+        EXPECT_FALSE(interpreter.Load(image, 4, {ids, 2}, entries.data(),
             entries.size(), &root, 1));
     }
 
-    TEST(ConditionTestsLoad, InterpretsChildAndRejectsUnknownId)
+    TEST(ConditionTestsLoad, InterpretsChildAndRejectsUnknownIndex)
     {
         static Interpreter interpreter;
         static constexpr auto entries = MakeOperations(
@@ -120,8 +121,9 @@ namespace UnitTests
             int16_t value;
             int16_t unused;
         }
-            image{{10023, 24}, {10005, 16}, INT16, {}, 250, 0};
-        auto load = [&] { return interpreter.Load(&image, sizeof(image), entries.data(),
+            image{{0, 16}, {1, 12}, INT16, {}, 250, 0};
+        static constexpr uint32_t ids[] = {10023, 10005};
+        auto load = [&] { return interpreter.Load(&image, sizeof(image), {ids, 2}, entries.data(),
                                                   entries.size(), &root, 1); };
         ASSERT_TRUE(load());
         Variable condition = false;
@@ -134,7 +136,7 @@ namespace UnitTests
         run.Execute(args);
         EXPECT_EQ(250, static_cast<int>(output));
         interpreter.Clear();
-        image.child.Id = 999;
+        image.child = {999, 12};
         EXPECT_FALSE(load());
     }
 }
