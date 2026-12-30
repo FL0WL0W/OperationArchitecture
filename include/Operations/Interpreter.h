@@ -106,18 +106,16 @@ namespace OperationArchitecture
         };
         static_assert(sizeof(InstanceRow) == 2 * sizeof(void *));
 
-        // Consecutive IDs share a range. Gaps consume no function slots.
-        struct IdRange
+        // One entry per distinct instruction ID in the loaded tune.
+        struct RunEntry
         {
-            uint32_t First;
-            uint32_t Last;
-            size_t Index;
+            uint32_t Id;
+            decltype(OperationEntry::Run) Run;
         };
-        using Run = decltype(OperationEntry::Run);
         const OperationEntry *_entries = nullptr;
-        std::unique_ptr<Run[]> _runs;
-        std::unique_ptr<IdRange[]> _ranges;
-        size_t _rangeCount = 0;
+        size_t _entryCount = 0;
+        std::unique_ptr<RunEntry[]> _runs;
+        size_t _runCount = 0;
         const uint8_t *_begin = nullptr;
         const uint8_t *_end = nullptr;
         std::unique_ptr<InstanceRow[]> _rows;
@@ -128,11 +126,11 @@ namespace OperationArchitecture
         bool _ready = false;
 
         bool LoadRegistry(const OperationEntry *entries, size_t count);
-        size_t FindIndex(uint32_t id) const;
+        bool BuildDispatch(size_t rootCount, size_t &instances);
         const OperationEntry *Find(uint32_t id) const;
         size_t LowerBound(const Instruction *key, size_t first, size_t last) const;
         void *Visit(const Instruction *key) const;
-        bool Inspect(const Instruction *pc, const uint8_t *limit, size_t depth, size_t &instances) const;
+        bool Inspect(const Instruction *pc, const uint8_t *limit, size_t depth, size_t &instances, bool *used) const;
         OperationSignature Construct(const Instruction *pc);
         bool Initialize(const Instruction *pc, size_t &next);
         const OperationEntry *Calibration(const Instruction *key) const;

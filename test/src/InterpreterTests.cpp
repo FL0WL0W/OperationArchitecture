@@ -91,6 +91,33 @@ TEST(InterpreterTests, DispatchSkipsGapsAndIsRebuiltOnLoad)
     interpreter.Clear();
 }
 
+TEST(InterpreterTests, DispatchOnlyIncludesIdsUsedByTheCurrentTune)
+{
+    static Interpreter interpreter;
+    static constexpr auto entries = MakeOperations(
+        Bind<Operation_Add>(1), Bind<Operation_Subtract>(2),
+        Bind<Operation_Multiply>(3), Bind<Operation_Group<&interpreter>>(UINT32_MAX));
+    const Instruction group[] = {{UINT32_MAX, 24}, {3, 8}, {3, 8}};
+    const Instruction subtract{2, 8};
+    Root root{{1, 2}};
+    Variable result = 5;
+    Variable factor = 2;
+    Variable *args[] = {&result, &result, &factor};
+
+    ASSERT_TRUE(interpreter.Load(group, sizeof(group), entries.data(), entries.size(), &root, 1));
+    Operation<&interpreter>{root.Address}.Execute(args);
+    EXPECT_EQ(20, int(result));
+    Operation<&interpreter>{&subtract}.Execute(args);
+    EXPECT_EQ(20, int(result));
+
+    ASSERT_TRUE(interpreter.Load(&subtract, sizeof(subtract), entries.data(), entries.size(), &root, 1));
+    Operation<&interpreter>{root.Address}.Execute(args);
+    EXPECT_EQ(18, int(result));
+    Operation<&interpreter>{&group[1]}.Execute(args);
+    EXPECT_EQ(18, int(result));
+    interpreter.Clear();
+}
+
 TEST(InterpreterTests, TypedCallsKeepOutputsBeforeInputs)
 {
     struct Calculate
