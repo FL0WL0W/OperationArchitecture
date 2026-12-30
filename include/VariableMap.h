@@ -13,8 +13,15 @@ namespace OperationArchitecture
 
     public:
         void Initialize(uint32_t count);
+
         // IDs start at one. Pointers remain valid until Clear or Initialize.
-        Variable* Get(uint32_t id);
+        Variable* Get(uint32_t id)
+        {
+            if (id == 0 || id > _count)
+                return nullptr;
+            return &_variables[id - 1];
+        }
+
         void Clear();
     };
 }

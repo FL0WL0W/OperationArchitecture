@@ -15,13 +15,6 @@ namespace OperationArchitecture
             _count = count;
     }
 
-    Variable* VariableMap::Get(uint32_t id)
-    {
-        if (id == 0 || id > _count)
-            return nullptr;
-        return &_variables[id - 1];
-    }
-
     void VariableMap::Clear()
     {
         _count = 0;
