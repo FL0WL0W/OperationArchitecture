@@ -429,3 +429,27 @@ TEST(InterpreterTests, PackagesPreserveConditionalReturnPosition)
     interpreter.Clear();
     variables.Clear();
 }
+
+TEST(InterpreterTests, InitializationOnlyOperationsRunOnceWithoutAnInstance)
+{
+    static int count = 0;
+    struct Setup
+    {
+        void Initialize() const { ++count; }
+    };
+    static Interpreter interpreter;
+    static constexpr auto entry = Bind<Setup>(1);
+    const Instruction instruction{entry.Id, 8};
+    Root root{{1, 0}};
+    count = 0;
+    EXPECT_FALSE(interpreter.Load(&instruction, sizeof(instruction), &entry, 1, &root, 1));
+    EXPECT_EQ(0, count);
+    root.Signature = {};
+    ASSERT_TRUE(interpreter.Load(&instruction, sizeof(instruction), &entry, 1, &root, 1));
+    EXPECT_EQ(0u, interpreter.InstanceCount());
+    Operation<&interpreter> setup{root.Address};
+    setup.Execute();
+    setup.Execute();
+    EXPECT_EQ(1, count);
+    interpreter.Clear();
+}

@@ -50,7 +50,19 @@ namespace OperationArchitecture
         template<class Op> constexpr bool Persistent = Configured<Op>
             ? !std::is_standard_layout_v<Op> : !std::is_empty_v<Op>;
 
-        template<class Op, class Fn = decltype(&Op::Execute)> struct Method;
+        template<class Op, class = void> constexpr bool HasInitialize = false;
+        template<class Op> constexpr bool HasInitialize<Op, std::void_t<decltype(&Op::Initialize)>> = true;
+
+        // Setup-only operations take no arguments and do nothing during a walk.
+        template<class Op, class Fn = void> struct Method
+        {
+            static_assert(HasInitialize<Op> && std::is_void_v<Fn>, "Expected Execute or Initialize");
+            static constexpr OperationSignature Signature{};
+            static void Call(Op &, Variable **) {}
+        };
+        template<class Op>
+        struct Method<Op, std::void_t<decltype(&Op::Execute)>> : Method<Op, decltype(&Op::Execute)> {};
+
         template<class Op, class C, class R, class... Args>
         struct Method<Op, R (C::*)(Args...)> : Method<Op, R (*)(Args...)> {};
         template<class Op, class C, class R, class... Args>
@@ -79,9 +91,6 @@ namespace OperationArchitecture
                 Invoke(op, args, std::index_sequence_for<Args...>{});
             }
         };
-
-        template<class Op, class = void> constexpr bool HasInitialize = false;
-        template<class Op> constexpr bool HasInitialize<Op, std::void_t<decltype(&Op::Initialize)>> = true;
 
         template<class Op, class = void> constexpr bool Inline = false;
         template<class Op> constexpr bool Inline<Op, std::void_t<decltype(Op::Children)>> = true;
