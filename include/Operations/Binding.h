@@ -6,6 +6,13 @@
 #include <type_traits>
 #include <utility>
 
+// Keep Execute in the dispatch thunk without forcing inlining at unrelated call sites.
+#if defined(__clang__) && __has_cpp_attribute(clang::always_inline)
+#define OPERATION_INLINE_CALL [[clang::always_inline]]
+#else
+#define OPERATION_INLINE_CALL
+#endif
+
 namespace OperationArchitecture
 {
     namespace Binding
@@ -58,7 +65,7 @@ namespace OperationArchitecture
         {
             static_assert(HasInitialize<Op> && std::is_void_v<Fn>, "Expected Execute or Initialize");
             static constexpr OperationSignature Signature{};
-            static void Call(Op &, Variable **) {}
+            [[gnu::always_inline]] static void Call(Op &, Variable **) {}
         };
         template<class Op>
         struct Method<Op, std::void_t<decltype(&Op::Execute)>> : Method<Op, decltype(&Op::Execute)> {};
@@ -72,25 +79,28 @@ namespace OperationArchitecture
         template<class Op> struct Method<Op, void (*)(Variable **)>
         {
             static constexpr OperationSignature Signature = Op::Signature;
-            static void Call(Op &op, Variable **args) { op.Execute(args); }
+            [[gnu::always_inline]] static void Call(Op &op, Variable **args)
+            {
+                OPERATION_INLINE_CALL op.Execute(args);
+            }
         };
 
         template<class Op, class R, class... Args> struct Method<Op, R (*)(Args...)>
         {
             static constexpr OperationSignature Signature{Outputs<R>::Count, sizeof...(Args)};
             template<size_t... I>
-            static void Invoke(Op &op, Variable **args, std::index_sequence<I...>)
+            [[gnu::always_inline]] static void Invoke(Op &op, Variable **args, std::index_sequence<I...>)
             {
                 if constexpr (std::is_void_v<R>)
-                    op.Execute(*args[I]...);
-                else
+                    OPERATION_INLINE_CALL op.Execute(*args[I]...);
+                else OPERATION_INLINE_CALL
                 {
                     // Give packed return values a word-aligned buffer without weakening stricter alignment.
                     alignas(R) alignas(4) R result = op.Execute(*args[Outputs<R>::Count + I]...);
                     Outputs<R>::Store(args, std::move(result));
                 }
             }
-            static void Call(Op &op, Variable **args)
+            [[gnu::always_inline]] static void Call(Op &op, Variable **args)
             {
                 Invoke(op, args, std::index_sequence_for<Args...>{});
             }
@@ -198,7 +208,7 @@ namespace OperationArchitecture
                 if (!validation.Instance) return OperationSignature::Invalid();
                 return Binding::Validate(*static_cast<Op *>(validation.Instance), validation);
             },
-            [](const Instruction &, void *instance, Variable **args) {
+            [](const Instruction &, void *instance, Variable **args) __attribute__((always_inline)) {
                 Binding::Method<Op>::Call(*static_cast<Op *>(instance), args);
             }, create, [](void *instance) { static_cast<Op *>(instance)->~Op(); }, true};
         entry.PayloadSize = bytes;
@@ -228,9 +238,9 @@ namespace OperationArchitecture
                 if (!Binding::Valid(operation, validation)) return OperationSignature::Invalid();
                 return operation.Signature(validation.ChildSignature);
             };
-            entry.Run = [](const Instruction &instruction, void *, Variable **args) {
+            entry.Run = [](const Instruction &instruction, void *, Variable **args) __attribute__((always_inline)) {
                 const typename Op::Config config{instruction};
-                Instance<Op>(&config).Execute(args);
+                OPERATION_INLINE_CALL Instance<Op>(&config).Execute(args);
             };
         }
         else if constexpr (Binding::HasCreate<Op>)
@@ -255,7 +265,7 @@ namespace OperationArchitecture
                 Adapter temporary(validation.Data);
                 return Binding::Validate<Op>(temporary, validation);
             };
-            entry.Run = [](const Instruction &instruction, void *instance, Variable **args) {
+            entry.Run = [](const Instruction &instruction, void *instance, Variable **args) __attribute__((always_inline)) {
                 if constexpr (!persistent)
                 {
                     if (!instance)
@@ -332,3 +342,5 @@ namespace OperationArchitecture
         return result;
     }
 }
+
+#undef OPERATION_INLINE_CALL
