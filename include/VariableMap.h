@@ -19,6 +19,12 @@ namespace OperationArchitecture
         {
             if (id == 0 || id > _count)
                 return nullptr;
+            return GetUnchecked(id);
+        }
+
+        // Only for one-based IDs already validated against the current map.
+        Variable* GetUnchecked(uint32_t id)
+        {
             return &_variables[id - 1];
         }
 

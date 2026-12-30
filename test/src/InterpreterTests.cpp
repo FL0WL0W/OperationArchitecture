@@ -428,6 +428,37 @@ TEST(InterpreterTests, OverrideCannotChangeDirectionsOrOverflowTheArgumentLimit)
     EXPECT_FALSE(interpreter.Load(&image.raw, 12, entries.data(), entries.size(), &root, 1));
 }
 
+TEST(InterpreterTests, PackagesUseValidatedIdsAndRequireArgumentsForZeroIds)
+{
+    static Interpreter interpreter;
+    static VariableMap variables;
+    constexpr auto &entries = CoreOperations<&variables, &interpreter>;
+    struct
+    {
+        Instruction package;
+        Instruction add;
+        uint32_t ids[3];
+    } image{{10000, 28}, {10010, 8}, {1, 1, 2}};
+    variables.Initialize(2);
+    *variables.Get(1) = 3;
+    *variables.Get(2) = 5;
+    Root root{};
+    auto load = [&] { return interpreter.Load(&image, sizeof(image), entries.data(), entries.size(), &root, 1); };
+    ASSERT_TRUE(load());
+    Operation<&interpreter>{root.Address}.Execute();
+    EXPECT_EQ(8, int(*variables.Get(1)));
+    interpreter.Clear();
+
+    image.ids[2] = 0;
+    EXPECT_FALSE(load());
+    root.Signature = {0, 1};
+    ASSERT_TRUE(load());
+    Operation<&interpreter>{root.Address}.Execute(7);
+    EXPECT_EQ(15, int(*variables.Get(1)));
+    interpreter.Clear();
+    variables.Clear();
+}
+
 TEST(InterpreterTests, PackagesPreserveConditionalReturnPosition)
 {
     static Interpreter interpreter;

@@ -57,14 +57,24 @@ namespace OperationArchitecture
             return {returns, parameters, firstReturn};
         }
 
-        void Execute(Variable **args) const
+        [[gnu::always_inline]] void Execute(Variable **args) const
         {
             const size_t count = Configuration().Count();
             const auto *ids = Configuration().Ids();
             // Allocate only the validated number of pointers for this call.
             auto **frame = static_cast<Variable **>(__builtin_alloca(count * sizeof(Variable *)));
-            for (size_t i = 0; i < count; ++i)
-                frame[i] = ids[i] ? Variables->Get(ids[i]) : *args++;
+            // Valid checks the mapped IDs. A zero ID requires a caller argument
+            // in the validated signature, so an argument-free call has none.
+            if (!args)
+            {
+                for (size_t i = 0; i < count; ++i)
+                    frame[i] = Variables->GetUnchecked(ids[i]);
+            }
+            else
+            {
+                for (size_t i = 0; i < count; ++i)
+                    frame[i] = ids[i] ? Variables->GetUnchecked(ids[i]) : *args++;
+            }
             Configuration().template Child<Owner>().Execute(frame);
         }
     };
