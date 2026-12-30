@@ -67,6 +67,10 @@ namespace OperationArchitecture
             // in the validated signature, so an argument-free call has none.
             if (!args)
             {
+                // Short argument lists cost more to set up than to walk one ID at a time.
+#if defined(__clang__)
+#pragma clang loop unroll(disable)
+#endif
                 for (size_t i = 0; i < count; ++i)
                     frame[i] = Variables->GetUnchecked(ids[i]);
             }

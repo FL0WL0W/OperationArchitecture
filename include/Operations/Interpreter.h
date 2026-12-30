@@ -106,6 +106,13 @@ namespace OperationArchitecture
         bool Load(const void *data, size_t bytes, OperationTable operations,
                   const OperationEntry *entries, size_t count, Root *roots, size_t rootCount,
                   VariableMap *variables = nullptr, uint32_t variableCount = 0);
+        // For parents that need a particular child configuration as well
+        // as its call signature. Indices are local to the loaded tune.
+        bool IsOperation(const Instruction *pc, uint32_t id) const
+        {
+            return pc && pc->Index() < _operations.Count && _operations.Ids[pc->Index()] == id;
+        }
+
         void Clear();
         ~Interpreter() { Clear(); }
         // Supply max_align_t-aligned storage that outlives the interpreter.
@@ -131,7 +138,7 @@ namespace OperationArchitecture
             if (!pc || !_ready) return;
             const auto index = pc->Index();
             if (index >= _operations.Count) return;
-            _runs[index](*pc, Visit(pc), args);
+            _runs[index](*pc, _hasInstances[index] ? Visit(pc) : nullptr, args);
         }
 
         struct InstanceRow
@@ -146,6 +153,8 @@ namespace OperationArchitecture
         OperationTable _operations{};
         using Run = decltype(OperationEntry::Run);
         Run *_runs = nullptr;
+        // Indexed like _runs. A live override can give a stateless operation an instance.
+        bool *_hasInstances = nullptr;
         void *_storage = nullptr;
         size_t _storageBytes = 0;
         size_t _stateBytes = 0;
@@ -164,7 +173,18 @@ namespace OperationArchitecture
         bool LoadRegistry(const OperationEntry *entries, size_t count, OperationTable operations);
         const OperationEntry *Find(uint32_t index) const;
         size_t LowerBound(const Instruction *key, size_t first, size_t last) const;
-        void *Visit(const Instruction *key) const;
+        [[gnu::always_inline]] void *Visit(const Instruction *key) const
+        {
+            // An interrupt can move the cursor. Use one snapshot for both paths.
+            const size_t next = _cursor.load(std::memory_order_relaxed);
+            if (next < _count && _rows[next].Key == key)
+            {
+                _cursor.store(next + 1, std::memory_order_relaxed);
+                return _rows[next].Value;
+            }
+            return VisitMiss(key, next);
+        }
+        [[gnu::noinline]] void *VisitMiss(const Instruction *key, size_t next) const;
         bool Inspect(const Instruction *pc, const uint8_t *limit, size_t depth,
                      size_t &instances, StateArena &layout) const;
         OperationSignature Construct(const Instruction *pc, StateArena &arena);

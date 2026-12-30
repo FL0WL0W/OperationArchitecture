@@ -271,6 +271,12 @@ TEST(InterpreterTests, EveryLookupWorksAfterAnyOtherLookupOrRowChange)
         EXPECT_EQ(i, read(i));
     }
     EXPECT_EQ(0u, interpreter.InstanceCount());
+    // Re-enable lookup after the last override was removed, including row zero.
+    ASSERT_TRUE(interpreter.Override(roots[0].Address, &overrides[0], sizeof(uint32_t)));
+    EXPECT_EQ(overrides[0], read(0));
+    EXPECT_EQ(1u, read(1));
+    ASSERT_TRUE(interpreter.Reset(roots[0].Address));
+    EXPECT_EQ(0u, read(0));
     interpreter.Clear();
 }
 

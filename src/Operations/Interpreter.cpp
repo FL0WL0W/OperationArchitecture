@@ -59,19 +59,8 @@ namespace OperationArchitecture
             [](const InstanceRow &e, const Instruction *pc) { return Before(e.Key, pc); }) - rows;
     }
 
-    void *Interpreter::Visit(const Instruction *key) const
+    void *Interpreter::VisitMiss(const Instruction *key, size_t next) const
     {
-        if (!_count) return nullptr;
-
-        // Take one snapshot. An interrupt can move the hint at any point,
-        // but the sorted rows stay fixed until all readers have stopped.
-        const size_t next = _cursor.load(std::memory_order_relaxed);
-        if (next < _count && _rows[next].Key == key)
-        {
-            _cursor.store(next + 1, std::memory_order_relaxed);
-            return _rows[next].Value;
-        }
-
         size_t first = 0;
         size_t last = _count;
         if (next < _count && Before(_rows[next].Key, key))
@@ -139,6 +128,7 @@ namespace OperationArchitecture
         InstanceRow *row = nullptr;
         if (entry.Persistent)
         {
+            _hasInstances[pc->Index()] = true;
             row = &_rows[_count++];
             *row = {pc, nullptr};
         }
@@ -191,6 +181,7 @@ namespace OperationArchitecture
         StateArena layout;
         layout.Array<Variable>(variableCount);
         layout.Array<Run>(operations.Count);
+        layout.Array<bool>(operations.Count);
         size_t instances = 0;
         auto p = _begin;
         for (size_t i = 0; i < rootCount; ++i)
@@ -214,6 +205,7 @@ namespace OperationArchitecture
         _variables = variables;
         if (variables) variables->Bind(arena.Array<Variable>(variableCount), variableCount);
         _runs = arena.Array<Run>(operations.Count);
+        _hasInstances = arena.Array<bool>(operations.Count);
         for (size_t i = 0; i < operations.Count; ++i) _runs[i] = Find(i)->Run;
 
         // Rows are filled in instruction order while objects are constructed
@@ -258,6 +250,7 @@ namespace OperationArchitecture
         _variables = nullptr;
         _rows = nullptr;
         _runs = nullptr;
+        _hasInstances = nullptr;
         _overrideRows.reset();
         _owned.reset();
         _stateBytes = 0;
@@ -319,6 +312,7 @@ namespace OperationArchitecture
         for (size_t j = _count; j > i; --j) _rows[j] = _rows[j-1];
         _rows[i] = {key, value};
         ++_count;
+        _hasInstances[key->Index()] = true;
         _cursor.store(0, std::memory_order_relaxed);
         return true;
     }
@@ -335,6 +329,10 @@ namespace OperationArchitecture
             entry->Destroy(_rows[i].Value);
             for (size_t j = i + 1; j < _count; ++j) _rows[j-1] = _rows[j];
             --_count;
+            // Another instruction with this index may still have an override.
+            const auto index = key->Index();
+            _hasInstances[index] = std::any_of(_rows, _rows + _count,
+                [index](const InstanceRow &row) { return row.Key->Index() == index; });
             _cursor.store(0, std::memory_order_relaxed);
         }
         return true;
