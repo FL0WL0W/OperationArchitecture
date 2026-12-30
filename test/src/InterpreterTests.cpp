@@ -1,5 +1,6 @@
 #include "gtest/gtest.h"
 #include "Operations/OperationRegistry.h"
+#include "InstructionImage.h"
 
 using namespace OperationArchitecture;
 
@@ -452,4 +453,172 @@ TEST(InterpreterTests, InitializationOnlyOperationsRunOnceWithoutAnInstance)
     setup.Execute();
     EXPECT_EQ(1, count);
     interpreter.Clear();
+}
+
+namespace
+{
+    struct AccumulateConfig
+    {
+        float Gain;
+    };
+
+    struct Accumulate : ConfiguredOperation<AccumulateConfig>
+    {
+        float State = 0;
+        float Execute(float input) { return State += input * Configuration().Gain; }
+    };
+    struct Pair
+    {
+        std::tuple<float, bool> Execute(float input) const { return {input + 1, input > 0}; }
+    };
+    struct Sink
+    {
+        inline static float last = 0;
+        void Execute(float x) { last = x; }
+    };
+    static_assert(!Binding::Persistent<Pair>);
+    static_assert(!Binding::Persistent<Operation_2AxisTable>);
+    static_assert(Binding::Persistent<Accumulate>);
+    static_assert(sizeof(Instance<Operation_UnitConversion>) == sizeof(void *));
+    struct Resource
+    {
+        inline static int live = 0;
+        inline static int created = 0;
+        Resource() { ++live; ++created; }
+        ~Resource() { --live; }
+        void Execute() {}
+    };
+}
+
+TEST(InterpreterTests, GroupWalkPreservesStateAcrossOverridesAndResets)
+{
+    static Interpreter interpreter;
+    static VariableMap variables;
+    static_assert(sizeof(Operation<&interpreter>) == sizeof(void *));
+    static constexpr auto entries = CombineOperations(CoreOperations<&variables, &interpreter>,
+        MakeOperations(Bind<Accumulate>(50001), Bind<Pair>(50002), Bind<Sink>(50003)));
+
+    InstructionImage image;
+    const auto root = image.open(10001);
+    size_t convert;
+    size_t state;
+    image.package({1}, [&] { image.constant(UINT8, uint8_t{1}); });
+    image.package({2}, [&] { image.constant(FLOAT, 3.5f); });
+    image.package({3, 1, 2}, [&] { image.leaf(10010); });
+    image.package({4, 3}, [&] { convert = image.leaf(10022, Operation_UnitConversionConfig{2, 1}); });
+    image.package({5, 6, 4}, [&] { image.leaf(50002); });
+    image.package({7, 8, 1}, [&] {
+        const auto condition = image.open(10023);
+        image.leaf(50001, AccumulateConfig{1});
+        image.close(condition);
+    });
+    image.package({9, 1}, [&] { state = image.leaf(50001, AccumulateConfig{1}); });
+    image.package({9}, [&] { image.leaf(50003); });
+    image.close(root);
+
+    variables.Initialize(9);
+    Root program{};
+    ASSERT_TRUE(interpreter.Load(image.words.data(), image.bytes(), entries.data(), entries.size(), &program, 1));
+    Operation<&interpreter> run{program.Address};
+    run.Execute();
+    EXPECT_EQ(2u, interpreter.InstanceCount());
+    EXPECT_FLOAT_EQ(1, Sink::last);
+    EXPECT_FLOAT_EQ(4.5f, float(*variables.Get(3)));
+    EXPECT_FLOAT_EQ(11, float(*variables.Get(5)));
+    EXPECT_TRUE(bool(*variables.Get(6)));
+    EXPECT_EQ(VOID, variables.Get(8)->Type);
+
+    *variables.Get(7) = true;
+    Operation_UnitConversionConfig ram{4, 2};
+    AccumulateConfig gain{3};
+    EXPECT_FALSE(interpreter.Override(image.at(convert + 1), &ram, sizeof(ram)));
+    EXPECT_FALSE(interpreter.Override(image.at(convert), &ram, 4));
+    ASSERT_TRUE(interpreter.Override(image.at(convert), &ram, sizeof(ram)));
+    ASSERT_TRUE(interpreter.Override(image.at(convert), &ram, sizeof(ram)));
+    ASSERT_TRUE(interpreter.Override(image.at(state), &gain, sizeof(gain)));
+    run.Execute();
+    EXPECT_EQ(3u, interpreter.InstanceCount());
+    EXPECT_FLOAT_EQ(4, Sink::last);
+    EXPECT_FLOAT_EQ(20, float(*variables.Get(4)));
+    EXPECT_FLOAT_EQ(1, float(*variables.Get(8)));
+
+    ASSERT_TRUE(interpreter.Reset(image.at(convert)));
+    ASSERT_TRUE(interpreter.Reset(image.at(state)));
+    run.Execute();
+    EXPECT_EQ(2u, interpreter.InstanceCount());
+    EXPECT_FLOAT_EQ(5, Sink::last);
+    EXPECT_FLOAT_EQ(10, float(*variables.Get(4)));
+    interpreter.Clear();
+    EXPECT_FALSE(interpreter.Reset(image.at(convert)));
+    variables.Clear();
+}
+
+TEST(InterpreterTests, RejectsTruncatedGroupsAndOutOfRangeVariableIds)
+{
+    static Interpreter interpreter;
+    static VariableMap variables;
+    constexpr auto &entries = CoreOperations<&variables, &interpreter>;
+    InstructionImage image;
+    const auto group = image.open(10001);
+    image.package({1}, [&] { image.constant(UINT8, uint8_t{1}); });
+    image.close(group);
+    variables.Initialize(1);
+    Root root{};
+    auto load = [&](size_t bytes) {
+        return interpreter.Load(image.words.data(), bytes, entries.data(), entries.size(), &root, 1);
+    };
+    ASSERT_TRUE(load(image.bytes()));
+    for (size_t bytes = 0; bytes < image.bytes(); ++bytes)
+        EXPECT_FALSE(load(bytes)) << bytes;
+    image.words.back() = 2;
+    EXPECT_FALSE(load(image.bytes()));
+    variables.Clear();
+}
+
+TEST(InterpreterTests, RejectsInvalidInstructionsAndExcessiveNesting)
+{
+    static Interpreter interpreter;
+    static VariableMap variables;
+    constexpr auto &entries = CoreOperations<&variables, &interpreter>;
+    Root root{{1, 0}};
+    auto load = [&](const InstructionImage &image) {
+        return interpreter.Load(image.words.data(), image.bytes(), entries.data(), entries.size(), &root, 1);
+    };
+    for (auto id : {0U, 99999U})
+        EXPECT_FALSE(load({{id, 8}}));
+    for (auto length : {0U, 4U, 9U, UINT32_MAX})
+        EXPECT_FALSE(load({{10001, length}}));
+
+    InstructionImage malformed;
+    malformed.leaf(10002, std::array<uint8_t, 4>{255, 255, FLOAT, 0});
+    EXPECT_FALSE(load(malformed));
+    EXPECT_FALSE(load({{10004, 20, 0, 0, 0}}));
+    EXPECT_FALSE(load({{10000, 16, 10010, 8}}));
+    EXPECT_FALSE(load({{10023, 16, 10010, 8}}));
+
+    InstructionImage deep;
+    for (uint32_t i = 17; i; --i)
+    {
+        deep.append(uint32_t{10001});
+        deep.append(i * 8);
+    }
+    root.Signature = {};
+    EXPECT_FALSE(load(deep));
+}
+
+TEST(InterpreterTests, FailedResourceConstructionReleasesEarlierInstances)
+{
+    static Interpreter interpreter;
+    static constexpr auto resources = MakeOperations(
+        BindResource<Resource>(1, 0, [](const void *) -> void * { return new Resource; }),
+        BindResource<Resource>(2, 0, [](const void *) -> void * { return nullptr; }),
+        Bind<Operation_Group<&interpreter>>(10001));
+    const Instruction failed[] = {{10001, 24}, {1, 8}, {2, 8}};
+    Root root{};
+    Resource::created = 0;
+    EXPECT_FALSE(interpreter.Load(failed, sizeof(failed), resources.data(), resources.size(), &root, 1));
+    EXPECT_EQ(1, Resource::created);
+    EXPECT_EQ(0, Resource::live);
+    EXPECT_EQ(nullptr, root.Address);
+    EXPECT_EQ(0u, interpreter.InstanceCount());
 }
