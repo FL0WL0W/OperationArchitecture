@@ -34,6 +34,13 @@ struct InstructionImage
         return i;
     }
 
+    size_t openGroup(uint32_t count)
+    {
+        const auto i = open(10001);
+        append(count);
+        return i;
+    }
+
     void close(size_t i)
     {
         const auto size = static_cast<uint32_t>((words.size() - i) * sizeof(uint32_t));
@@ -67,8 +74,9 @@ struct InstructionImage
     template<class F> void package(std::initializer_list<uint32_t> ids, F child)
     {
         const auto i = open(10000);
-        child();
+        words.push_back(static_cast<uint32_t>(ids.size()));
         words.insert(words.end(), ids);
+        child();
         close(i);
     }
 

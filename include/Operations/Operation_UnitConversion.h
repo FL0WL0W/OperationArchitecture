@@ -10,11 +10,13 @@ namespace OperationArchitecture
         float Adder;
     };
 
-    struct Operation_UnitConversion : ConfiguredOperation<Operation_UnitConversionConfig>
+    struct Operation_UnitConversion
     {
+        const Operation_UnitConversionConfig &_config;
+
         Variable Execute(const Variable &x) const
         {
-            return x * Variable(Configuration().Multiplier) + Variable(Configuration().Adder);
+            return x * Variable(_config.Multiplier) + Variable(_config.Adder);
         }
     };
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Data.h"
 #include "VariableMap.h"
 #include "StateArena.h"
 #include "Operations/OperationSignature.h"
@@ -7,12 +8,11 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 
 namespace OperationArchitecture
 {
     // All instructions live in one immutable, word-aligned tune. Size includes
-    // this header, the payload, any children and final word padding.
+    // this header, all additional data and final word padding.
     struct Instruction
     {
         // The high 12 bits select the operation. The low 20 count 4-byte words.
@@ -29,47 +29,36 @@ namespace OperationArchitecture
         constexpr uint16_t Index() const { return Word >> SizeBits; }
         constexpr uint32_t Size() const { return (Word & MaxWords) * 4; }
 
-        const uint8_t *Data() const { return reinterpret_cast<const uint8_t *>(this + 1); }
-        const uint8_t *End() const { return reinterpret_cast<const uint8_t *>(this) + Size(); }
-        const Instruction *Next() const { return reinterpret_cast<const Instruction *>(End()); }
-        const Instruction *Child(size_t offset = 0) const
+        template<class T = uint8_t>
+        const T *Data(size_t byteOffset = 0) const
         {
-            return reinterpret_cast<const Instruction *>(Data() + offset);
+            return OperationArchitecture::Data<T>(this, byteOffset);
         }
+
+        template<class T = uint8_t>
+        const T *End() const
+        {
+            return reinterpret_cast<const T *>(reinterpret_cast<const uint8_t *>(this) + Size());
+        }
+
+        const Instruction *Next() const { return End<Instruction>(); }
     };
     static_assert(sizeof(Instruction) == 4);
 
-    enum class ChildLayout : uint8_t { None, Single, Sequence, SingleWithTrailingData };
-
-    struct Validation
-    {
-        const void *Data;
-        size_t Bytes;
-        void *Instance = nullptr;
-        OperationSignature ChildSignature{};
-        const Instruction *Header = nullptr;
-    };
+    class Interpreter;
 
     struct OperationEntry
     {
-        // A normal operation may consume a single embedded child following
-        // its fixed payload. Forward means it passes its entire frame through.
-        struct Forward {};
         uint32_t Id;
-        OperationSignature (*Validate)(const Validation &);
+        bool (*ValidateConfig)(const Instruction &header);
+        OperationArchitecture::OperationSignature (*OperationSignature)(const Instruction &header);
         void (*Run)(const Instruction &instruction, void *instance, Variable **args);
         void *(*Create)(StateArena &, const void *config) = nullptr;
         void (*Destroy)(void *instance) = nullptr;
         bool Persistent = false;
-        ChildLayout Children = ChildLayout::None;
         size_t PayloadSize = SIZE_MAX;
-        void (*Rebind)(void *, const void *) = nullptr;
-        bool (*Initialize)(const void *config, void *instance) = nullptr;
-
-        const uint8_t *ChildrenEnd(const Instruction &instruction) const
-        {
-            return Children == ChildLayout::Sequence ? instruction.End() : instruction.Child(PayloadSize)->End();
-        }
+        bool (*Validate)(const Instruction &, void *instance) = nullptr;
+        bool (*Initialize)(const Instruction &, void *instance) = nullptr;
     };
 
     template<size_t... N>
@@ -102,12 +91,20 @@ namespace OperationArchitecture
     public:
         // Instructions, operation IDs, registration table and any variable map
         // must remain valid until Clear.
-        // Stop all readers before Load, Clear or changing a calibration.
+        // Stop all readers before Load or Clear.
         bool Load(const void *data, size_t bytes, OperationTable operations,
                   const OperationEntry *entries, size_t count, Root *roots, size_t rootCount,
                   VariableMap *variables = nullptr, uint32_t variableCount = 0);
-        // For parents that need a particular child configuration as well
-        // as its call signature. Indices are local to the loaded tune.
+        // Validate advances the load cursor. Reading a signature never does.
+        [[nodiscard]] bool Validate(const Instruction *pc) const;
+        [[nodiscard]] OperationArchitecture::OperationSignature OperationSignature(const Instruction *pc) const;
+        [[nodiscard]] bool Validate(const Instruction *pc, OperationArchitecture::OperationSignature expected) const
+        {
+            return expected.Valid() && Validate(pc) && OperationSignature(pc) == expected;
+        }
+        [[nodiscard]] bool Initialize(const Instruction *pc) const;
+
+        // Instruction indices are local to the loaded tune.
         bool IsOperation(const Instruction *pc, uint32_t id) const
         {
             return pc && pc->Index() < _operations.Count && _operations.Ids[pc->Index()] == id;
@@ -116,20 +113,17 @@ namespace OperationArchitecture
         void Clear();
         ~Interpreter() { Clear(); }
         // Supply max_align_t-aligned storage that outlives the interpreter.
-        // Without board storage, allocate one exact-sized block per load.
+        // Without board storage, allocate stable blocks on demand.
         Interpreter() = default;
-        Interpreter(void *storage, size_t capacity) : _storage(storage), _storageBytes(capacity) {}
+        Interpreter(void *storage, size_t capacity) : _arena(storage, capacity) {}
         Interpreter(const Interpreter &) = delete;
         Interpreter &operator=(const Interpreter &) = delete;
 
-        // Variables, dispatch table, operation objects, auxiliary arrays and rows.
-        // Excludes transient callbacks and live overrides.
-        size_t StateBytes() const { return _stateBytes; }
-        size_t StateCapacity() const { return _storage ? _storageBytes : _stateBytes; }
+        // Variables, dispatch table, instruction bitmap, objects, auxiliary arrays and rows.
+        // Excludes transient callbacks.
+        size_t StateBytes() const { return _arena.Bytes(); }
+        size_t StateCapacity() const { return _arena.Capacity(); }
         size_t InstanceCount() const { return _count; }
-        // Borrow a validated, same-layout RAM configuration until reset/clear.
-        bool Override(const Instruction *key, const void *config, size_t bytes);
-        bool Reset(const Instruction *key);
 
     private:
         template<const Interpreter *Owner> friend struct Operation;
@@ -148,28 +142,39 @@ namespace OperationArchitecture
         };
         static_assert(sizeof(InstanceRow) == 2 * sizeof(void *));
 
+        // Only valid during Load.
+        struct LoadState
+        {
+            const uint8_t *Next;
+            const uint8_t *Limit;
+            bool Initializing = false;
+            size_t Depth = 0;
+            size_t Instructions = 0;
+            size_t Instances = 0;
+        };
+        LoadState *_loading = nullptr;
+        uint8_t *_boundaries = nullptr;
+        bool IsBoundary(const Instruction *pc) const;
+
         const OperationEntry *_entries = nullptr;
         size_t _entryCount = 0;
         OperationTable _operations{};
         using Run = decltype(OperationEntry::Run);
         Run *_runs = nullptr;
-        // Indexed like _runs. A live override can give a stateless operation an instance.
+        // Indexed like _runs. Only persistent operations need a lookup.
         bool *_hasInstances = nullptr;
-        void *_storage = nullptr;
-        size_t _storageBytes = 0;
-        size_t _stateBytes = 0;
-        std::unique_ptr<uint8_t[]> _owned;
+        StateArena _arena;
         VariableMap *_variables = nullptr;
         const uint8_t *_begin = nullptr;
         const uint8_t *_end = nullptr;
         InstanceRow *_rows = nullptr;
-        std::unique_ptr<InstanceRow[]> _overrideRows;
         size_t _count = 0;
-        size_t _capacity = 0;
         static_assert(std::atomic<size_t>::is_always_lock_free, "Instance lookup must be lock-free in interrupts");
         mutable std::atomic<size_t> _cursor{0};
         bool _ready = false;
 
+        bool CreateInstances(size_t count, size_t bitmapBytes);
+        bool ValidateOperations(size_t bitmapBytes) const;
         bool LoadRegistry(const OperationEntry *entries, size_t count, OperationTable operations);
         const OperationEntry *Find(uint32_t index) const;
         size_t LowerBound(const Instruction *key, size_t first, size_t last) const;
@@ -185,10 +190,5 @@ namespace OperationArchitecture
             return VisitMiss(key, next);
         }
         [[gnu::noinline]] void *VisitMiss(const Instruction *key, size_t next) const;
-        bool Inspect(const Instruction *pc, const uint8_t *limit, size_t depth,
-                     size_t &instances, StateArena &layout) const;
-        OperationSignature Construct(const Instruction *pc, StateArena &arena);
-        bool Initialize(const Instruction *pc, size_t &next);
-        const OperationEntry *Calibration(const Instruction *key) const;
     };
 }

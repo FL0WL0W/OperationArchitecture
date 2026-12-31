@@ -25,6 +25,18 @@ namespace UnitTests
         }
     };
 
+    TEST_F(ConditionTests, ValidatesChildrenWithTheRegisteredInterpreter)
+    {
+        static Interpreter other;
+        Root root{{1, 3, 1}};
+        EXPECT_FALSE(other.Load(image, sizeof(image), {ids, 2}, entries.data(), entries.size(), &root, 1));
+
+        static constexpr auto otherEntries = MakeOperations(
+            Bind<Operation_Add>(10010), Bind<Operation_Condition<&other>>(10023));
+        EXPECT_TRUE(other.Load(image, sizeof(image), {ids, 2}, otherEntries.data(), otherEntries.size(), &root, 1));
+        other.Clear();
+    }
+
     TEST_F(ConditionTests, ReevaluatesConditionAndForwardsChildOutputsAndInputs)
     {
         Variable condition = false;
@@ -103,6 +115,15 @@ namespace UnitTests
             entries.size(), &root, 1));
         image[0] = {0, 4};
         EXPECT_FALSE(interpreter.Load(image, 4, {ids, 2}, entries.data(),
+            entries.size(), &root, 1));
+    }
+
+    TEST_F(ConditionTests, RejectsSecondChild)
+    {
+        interpreter.Clear();
+        Instruction children[]{{0, 12}, {1, 4}, {1, 4}};
+        Root root{{1, 3, 1}};
+        EXPECT_FALSE(interpreter.Load(children, sizeof(children), {ids, 2}, entries.data(),
             entries.size(), &root, 1));
     }
 

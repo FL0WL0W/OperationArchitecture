@@ -12,30 +12,33 @@ namespace OperationArchitecture
         VariableType TableType;
         uint8_t Reserved;
 
-        const float *XAxis() const { return reinterpret_cast<const float *>(this + 1); }
-        const float *YAxis() const { return XAxis() + XResolution; }
+        const float *XAxis() const { return Data<float>(this); }
+        const float *YAxis() const { return Data<float>(this, XResolution * sizeof(float)); }
         template<class T> const T *Table() const
         {
-            return reinterpret_cast<const T *>(reinterpret_cast<const uint8_t *>(this)
-                + Tables::Offset(XResolution + YResolution, TableType));
+            return Data<T>(this, (XResolution + YResolution) * sizeof(float));
         }
-        bool Valid(size_t bytes) const
+
+        bool Validate(size_t size) const
         {
-            return Tables::Valid(this, bytes, XResolution + YResolution, XResolution * YResolution, TableType)
-                && Tables::SortedAxis(XAxis(), XResolution)
-                && Tables::SortedAxis(YAxis(), YResolution);
+            const auto x = XResolution;
+            const auto y = YResolution;
+            return Tables::Valid(this, size, x + y, x * y, TableType)
+                && Tables::SortedAxis(XAxis(), x)
+                && Tables::SortedAxis(YAxis(), y);
         }
     };
 
-    struct Operation_2AxisTable : ConfiguredOperation<Operation_2AxisTableConfig>
+    struct Operation_2AxisTable
     {
+        const Operation_2AxisTableConfig &_config;
+
         Variable Execute(float x, float y) const
         {
-            const auto &c = Configuration();
-            const auto ix = Tables::Interpolate(x, c.XAxis(), c.XResolution);
-            const auto iy = Tables::Interpolate(y, c.YAxis(), c.YResolution);
-            return Tables::Lookup(c, [&](const auto *table) {
-                return Tables::InterpolateTable2(ix, c.XResolution, iy, table);
+            const auto ix = Tables::Interpolate(x, _config.XAxis(), _config.XResolution);
+            const auto iy = Tables::Interpolate(y, _config.YAxis(), _config.YResolution);
+            return Tables::Lookup(_config, [&](const auto *table) {
+                return Tables::InterpolateTable2(ix, _config.XResolution, iy, table);
             });
         }
     };

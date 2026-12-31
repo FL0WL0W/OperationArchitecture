@@ -38,11 +38,24 @@ namespace
 TEST(Operation_StaticVariableTests, ChecksPayloadLengths)
 {
     const auto entry = Bind<Operation_StaticVariable>(10005);
-    EXPECT_EQ((OperationSignature{1, 0}), entry.Validate({&scalar, sizeof(scalar)}));
-    EXPECT_EQ((OperationSignature{1, 0}), entry.Validate({&small, sizeof(small)}));
-    EXPECT_EQ((OperationSignature{1, 0}), entry.Validate({&large, sizeof(large)}));
-    EXPECT_EQ(OperationSignature::Invalid(), entry.Validate({&large, sizeof(large)-4}));
-    EXPECT_EQ(OperationSignature::Invalid(), entry.Validate({&small, sizeof(small)-4}));
+    ASSERT_TRUE(scalar.config.Validate(sizeof(scalar)));
+    ASSERT_TRUE(small.config.Validate(sizeof(small)));
+    ASSERT_TRUE(large.config.Validate(sizeof(large)));
+    EXPECT_EQ((OperationSignature{1, 0}), entry.OperationSignature({0, sizeof(Instruction) + sizeof(scalar)}));
+    EXPECT_FALSE(large.config.Validate(sizeof(large) - 4));
+    EXPECT_FALSE(small.config.Validate(sizeof(small) - 4));
+}
+
+TEST(Operation_StaticVariableTests, AlignsDoubleAfterTypeAndReservedBytes)
+{
+    struct alignas(8)
+    {
+        Operation_StaticVariableConfig config;
+        double value;
+    } image{{DOUBLE, {}}, 1234.5};
+    ASSERT_TRUE(image.config.Validate(sizeof(image)));
+    EXPECT_FALSE(image.config.Validate(sizeof(image) - 4));
+    EXPECT_DOUBLE_EQ(image.value, static_cast<double>(Instance<Operation_StaticVariable>(&image.config).Execute()));
 }
 
 TEST(Operation_StaticVariableTests, ReturnsScalarAndStructuredValues)

@@ -11,7 +11,7 @@ namespace UnitTests
 	protected:
 		struct Image
 		{
-			Operation_2AxisTable::Config config;
+			Operation_2AxisTableConfig config;
 			float xAxis[10];
 			float yAxis[4];
 			float table[40];
@@ -38,18 +38,33 @@ namespace UnitTests
 		ASSERT_EQ(&_image.yAxis[0], _image.config.YAxis());
 		ASSERT_EQ(&_image.table[0], _image.config.Table<float>());
 		ASSERT_EQ(-10, _image.config.Table<float>()[0]);
-		ASSERT_TRUE(_image.config.Valid(sizeof(_image)));
-		ASSERT_FALSE(_image.config.Valid(sizeof(_image) - sizeof(float)));
+		ASSERT_TRUE(_image.config.Validate(sizeof(_image)));
+		ASSERT_FALSE(_image.config.Validate(sizeof(_image) - sizeof(float)));
+	}
+
+	TEST_F(Operation_2AxisTableTests, AlignsUint64CellsAfterBothAxes)
+	{
+		struct alignas(8)
+		{
+			Operation_2AxisTableConfig config;
+			float xAxis[2];
+			float yAxis[2];
+			uint64_t cells[4];
+		} image{{2, 2, UINT64, 0}, {0, 1}, {0, 1}, {10, 20, 30, 40}};
+		ASSERT_TRUE(image.config.Validate(sizeof(image)));
+		EXPECT_EQ(image.cells, image.config.Table<uint64_t>());
+		Instance<Operation_2AxisTable> operation{&image.config};
+		EXPECT_EQ(25u, static_cast<uint64_t>(operation.Execute(0.5f, 0.5f)));
 	}
 
 	TEST_F(Operation_2AxisTableTests, RejectsUnsortedAxes)
 	{
 		Image image = _image;
 		image.xAxis[3] = -1;
-		EXPECT_FALSE(image.config.Valid(sizeof(image)));
+		EXPECT_FALSE(image.config.Validate(sizeof(image)));
 		image = _image;
 		image.yAxis[2] = -1;
-		EXPECT_FALSE(image.config.Valid(sizeof(image)));
+		EXPECT_FALSE(image.config.Validate(sizeof(image)));
 	}
 
 	TEST_F(Operation_2AxisTableTests, WhenGettingValueInTable_ThenCorrectValueIsReturned)

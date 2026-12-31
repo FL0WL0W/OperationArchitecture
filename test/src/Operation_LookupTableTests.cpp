@@ -11,7 +11,7 @@ namespace UnitTests
 	protected:
 		struct Image
 		{
-			Operation_LookupTable::Config config;
+			Operation_LookupTableConfig config;
 			float xAxis[11];
 			float table[11];
 		};
@@ -30,33 +30,48 @@ namespace UnitTests
 		ASSERT_EQ(&_image.xAxis[0], _image.config.XAxis());
 		ASSERT_EQ(&_image.table[0], _image.config.Table<float>());
 		ASSERT_EQ(-10, _image.config.Table<float>()[0]);
-		ASSERT_TRUE(_image.config.Valid(sizeof(_image)));
-		ASSERT_FALSE(_image.config.Valid(sizeof(_image) - sizeof(float)));
+		ASSERT_TRUE(_image.config.Validate(sizeof(_image)));
+		ASSERT_FALSE(_image.config.Validate(sizeof(_image) - sizeof(float)));
 	}
 
-	TEST_F(Operation_LookupTableTests, ReadsWideCellsAtWordAlignedOffsets)
+	TEST_F(Operation_LookupTableTests, ReadsAlignedDoublesAfterInstructionAndAxes)
 	{
-		alignas(8) struct
+		struct alignas(8)
 		{
 			Instruction header;
 			Operation_LookupTableConfig config;
 			float axis[2];
-			uint32_t padding;
-			uint32_t cells[4];
-		} image{{0, 36}, {2, DOUBLE, 0}, {0, 1}, 0, {}};
-		const double values[] = {2.5, 5.0};
-		std::memcpy(image.cells, values, sizeof(values));
-		ASSERT_EQ(4u, reinterpret_cast<uintptr_t>(image.cells) % 8);
-		ASSERT_TRUE(image.config.Valid(sizeof(image) - sizeof(Instruction)));
+			double cells[2];
+		} image{{0, 32}, {2, DOUBLE, 0}, {0, 1}, {2.5, 5.0}};
 		Instance<Operation_LookupTable> operation{&image.config};
+		ASSERT_TRUE(image.config.Validate(sizeof(image) - sizeof(Instruction)));
+		EXPECT_FALSE(image.config.Validate(sizeof(image)));
+		EXPECT_EQ(&image.config, image.header.Data<Operation_LookupTableConfig>());
+		EXPECT_EQ(image.cells, image.config.Table<double>());
+		EXPECT_EQ(image.cells + 2, image.header.End<double>());
 		EXPECT_DOUBLE_EQ(3.75, static_cast<double>(operation.Execute(0.5f)));
+	}
+
+	TEST_F(Operation_LookupTableTests, AlignsInt64CellsAfterAxes)
+	{
+		struct alignas(8)
+		{
+			Operation_LookupTableConfig config;
+			float axis[2];
+			int64_t cells[2];
+		} image{{2, INT64, 0}, {0, 1}, {-10, -20}};
+		ASSERT_TRUE(image.config.Validate(sizeof(image)));
+		EXPECT_FALSE(image.config.Validate(sizeof(image) - 4));
+		EXPECT_EQ(image.cells, image.config.Table<int64_t>());
+		Instance<Operation_LookupTable> operation{&image.config};
+		EXPECT_EQ(-15, static_cast<int64_t>(operation.Execute(0.5f)));
 	}
 
 	TEST_F(Operation_LookupTableTests, RejectsUnsortedAxis)
 	{
 		Image image = _image;
 		image.xAxis[3] = -1;
-		EXPECT_FALSE(image.config.Valid(sizeof(image)));
+		EXPECT_FALSE(image.config.Validate(sizeof(image)));
 	}
 
 	TEST_F(Operation_LookupTableTests, WhenGettingValueInTable_ThenCorrectValueIsReturned)

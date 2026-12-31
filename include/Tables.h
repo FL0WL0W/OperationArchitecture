@@ -1,28 +1,22 @@
 #pragma once
 
+#include "Data.h"
 #include "Variable.h"
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <type_traits>
 
 namespace OperationArchitecture::Tables
 {
-    // The editor writes axes immediately after the four-byte prefix.
-    // Table elements follow the axes at their natural alignment.
-    inline size_t Offset(size_t axes, VariableType type)
-    {
-        const size_t alignment = VariableTypeAlignOf(type);
-        return (4 + sizeof(float) * axes + alignment - 1) & ~(alignment - 1);
-    }
-
-    inline bool Valid(const void *data, size_t bytes, size_t axes, size_t cells, VariableType type)
+    template<class Config>
+    inline bool Valid(const Config *data, size_t size, size_t axes, size_t cells, VariableType type)
     {
         if (!cells || type < UINT8 || type > BOOLEAN) return false;
         if (reinterpret_cast<uintptr_t>(data) % alignof(uint32_t)) return false;
-        const size_t end = Offset(axes, type) + VariableTypeSizeOf(type) * cells;
-        return ((end + 3) & ~size_t(3)) == bytes;
+        const size_t offset = DataOffset(data, sizeof(float) * axes, VariableTypeAlignOf(type));
+        const size_t end = offset + VariableTypeSizeOf(type) * cells;
+        return ((end + 3) & ~size_t(3)) == size;
     }
 
     inline bool SortedAxis(const float *axis, uint8_t resolution)
@@ -32,23 +26,6 @@ namespace OperationArchitecture::Tables
         return true;
     }
 
-    // A packed instruction can put an eight-byte cell on a four-byte boundary.
-    // Copy only the cells selected by interpolation, keeping ordinary reads direct.
-    template<class T> struct WideCell
-    {
-        uint32_t Words[2];
-    };
-
-    template<class T> T Read(const T &cell) { return cell; }
-
-    template<class T> T Read(const WideCell<T> &cell)
-    {
-        static_assert(sizeof(T) == sizeof(cell));
-        T value;
-        std::memcpy(&value, cell.Words, sizeof(value));
-        return value;
-    }
-
     template<class C, class F> Variable Lookup(const C &c, F interpolate)
     {
         switch (c.TableType)
@@ -56,13 +33,13 @@ namespace OperationArchitecture::Tables
         case UINT8: return interpolate(c.template Table<uint8_t>());
         case UINT16: return interpolate(c.template Table<uint16_t>());
         case UINT32: return interpolate(c.template Table<uint32_t>());
-        case UINT64: return interpolate(c.template Table<WideCell<uint64_t>>());
+        case UINT64: return interpolate(c.template Table<uint64_t>());
         case INT8: return interpolate(c.template Table<int8_t>());
         case INT16: return interpolate(c.template Table<int16_t>());
         case INT32: return interpolate(c.template Table<int32_t>());
-        case INT64: return interpolate(c.template Table<WideCell<int64_t>>());
+        case INT64: return interpolate(c.template Table<int64_t>());
         case FLOAT: return interpolate(c.template Table<float>());
-        case DOUBLE: return interpolate(c.template Table<WideCell<double>>());
+        case DOUBLE: return interpolate(c.template Table<double>());
         case BOOLEAN: return interpolate(c.template Table<bool>());
         default: return {};
         }
@@ -119,9 +96,8 @@ namespace OperationArchitecture::Tables
     template<class T>
     auto InterpolateTable1(InterpolationResponse x, const T *table)
     {
-        using Value = decltype(Read(table[0]));
-        return InterpolatedValue<Value>(Read(table[x.IndexL]) * (1 - x.Multiplier)
-                                      + Read(table[x.IndexH]) * x.Multiplier);
+        return InterpolatedValue<T>(table[x.IndexL] * (1 - x.Multiplier)
+                                  + table[x.IndexH] * x.Multiplier);
     }
 
     template<class T>
@@ -135,11 +111,11 @@ namespace OperationArchitecture::Tables
     {
         const auto *low = table + resolutionX * y.IndexL;
         const auto *high = table + resolutionX * y.IndexH;
-        return InterpolatedValue<decltype(Read(table[0]))>(
-            Read(low[x.IndexL]) * (1 - x.Multiplier) * (1 - y.Multiplier)
-          + Read(low[x.IndexH]) * x.Multiplier * (1 - y.Multiplier)
-          + Read(high[x.IndexL]) * (1 - x.Multiplier) * y.Multiplier
-          + Read(high[x.IndexH]) * x.Multiplier * y.Multiplier);
+        return InterpolatedValue<T>(
+            low[x.IndexL] * (1 - x.Multiplier) * (1 - y.Multiplier)
+          + low[x.IndexH] * x.Multiplier * (1 - y.Multiplier)
+          + high[x.IndexL] * (1 - x.Multiplier) * y.Multiplier
+          + high[x.IndexH] * x.Multiplier * y.Multiplier);
     }
 
     template<class T>

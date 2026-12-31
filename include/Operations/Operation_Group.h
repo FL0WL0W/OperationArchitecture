@@ -4,28 +4,60 @@
 
 namespace OperationArchitecture
 {
+    template<const Interpreter *Owner>
     struct Operation_GroupConfig
     {
-        const Instruction &Header;
+        uint32_t Count;
 
-        template<const Interpreter *Owner>
-        Operation<Owner> First() const { return {Header.Child()}; }
+        Operation<Owner> First() const { return {Data<Instruction>(this)}; }
 
-        const Instruction *End() const { return Header.Next(); }
+        bool Validate(size_t size) const
+        {
+            size_t consumed = sizeof(*this);
+            auto child = First();
+            for (uint32_t i = 0; i < Count; ++i)
+            {
+                if (consumed >= size || !child.Validate()) return false;
+                consumed += child.Address->Size();
+                child.Address = child.Address->Next();
+            }
+            return consumed == size;
+        }
     };
 
     template<const Interpreter *Owner>
-    struct Operation_Group : ConfiguredOperation<Operation_GroupConfig>
+    struct Operation_Group
     {
-        static constexpr ChildLayout Children = ChildLayout::Sequence;
+        const Operation_GroupConfig<Owner> &_config;
 
-        OperationSignature Signature(OperationSignature child) const { return child; }
+        OperationArchitecture::OperationSignature OperationSignature() const
+        {
+            OperationArchitecture::OperationSignature shared;
+            auto child = _config.First();
+            for (uint32_t i = 0; i < _config.Count; ++i)
+            {
+                shared = shared.Merge(child.OperationSignature());
+                if (!shared.Valid()) return shared;
+                child.Address = child.Address->Next();
+            }
+            return shared;
+        }
+
+        bool Initialize() const
+        {
+            auto child = _config.First();
+            for (uint32_t i = 0; i < _config.Count; ++i)
+            {
+                if (!child.Initialize()) return false;
+                child.Address = child.Address->Next();
+            }
+            return true;
+        }
 
         void Execute(Variable **args) const
         {
-            auto child = Configuration().template First<Owner>();
-            const auto *end = Configuration().End();
-            while (child.Address != end)
+            auto child = _config.First();
+            for (uint32_t i = 0; i < _config.Count; ++i)
             {
                 const auto *next = child.Address->Next();
                 child.Execute(args);

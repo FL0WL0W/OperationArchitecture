@@ -1,7 +1,6 @@
 #pragma once
 
 #include "Operations/Operation.h"
-#include <new>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -17,45 +16,29 @@ namespace OperationArchitecture
 {
     namespace Binding
     {
-        template<class T, class = void> constexpr bool HasValid = false;
-        template<class T> constexpr bool HasValid<T, std::void_t<decltype(std::declval<T &>().Valid())>> = true;
-
-        template<class T, class = void> constexpr bool HasSizedValid = false;
-        template<class T> constexpr bool HasSizedValid<T,
-            std::void_t<decltype(std::declval<T &>().Valid(size_t{}))>> = true;
-    }
-
-    template<class C>
-    class ConfiguredOperation
-    {
-    public:
-        using Config = C;
-
-        bool Valid(size_t bytes = (sizeof(Config) + 3) & ~size_t(3)) const
+        template<class Op, class = void>
+        struct Layout
         {
-            if constexpr (Binding::HasSizedValid<const Config>) return Configuration().Valid(bytes);
-            else if constexpr (Binding::HasValid<const Config>) return Configuration().Valid();
-            else return true;
-        }
+            using Config = void;
+            static constexpr bool Persistent = !std::is_empty_v<Op>;
+            static constexpr size_t PayloadSize = 0;
+        };
 
-    protected:
-        ConfiguredOperation() = default;
-        explicit ConfiguredOperation(const Config *config) : _configuration(config) { }
+        template<class Op>
+        struct Layout<Op, std::void_t<decltype(Op::_config)>>
+        {
+            using Config = std::remove_const_t<std::remove_reference_t<decltype(Op::_config)>>;
+            static_assert(std::is_same_v<decltype(Op::_config), const Config &>,
+                "Expected a const Config &_config member");
 
-        const Config &Configuration() const { return *_configuration; }
-        const Config *_configuration = nullptr;
-    };
+            // A configuration reference alone needs no persistent storage.
+            static constexpr bool Persistent = sizeof(Op) > sizeof(const Config *);
+            static constexpr size_t PayloadSize = sizeof(Config);
+        };
 
-    namespace Binding
-    {
-        template<class Op, class = void> constexpr bool Configured = false;
-        template<class Op> constexpr bool Configured<Op, std::void_t<typename Op::Config>> =
-            std::is_base_of_v<ConfiguredOperation<typename Op::Config>, Op>;
-
-        // A standard-layout class can have data members in only one class
-        // in its hierarchy. The config pointer already occupies that base.
-        template<class Op> constexpr bool Persistent = Configured<Op>
-            ? !std::is_standard_layout_v<Op> : !std::is_empty_v<Op>;
+        template<class Op> using Config = typename Layout<Op>::Config;
+        template<class Op> constexpr bool Configured = !std::is_void_v<Config<Op>>;
+        template<class Op> constexpr bool Persistent = Layout<Op>::Persistent;
 
         template<class Op, class = void> constexpr bool HasInitialize = false;
         template<class Op> constexpr bool HasInitialize<Op, std::void_t<decltype(&Op::Initialize)>> = true;
@@ -106,68 +89,61 @@ namespace OperationArchitecture
             }
         };
 
-        template<class Op, class = void> constexpr bool Inline = false;
-        template<class Op> constexpr bool Inline<Op, std::void_t<decltype(Op::Children)>> = true;
+        template<class T, class = void> constexpr bool HasValidate = false;
+        template<class T> constexpr bool HasValidate<T, std::void_t<decltype(std::declval<const T &>().Validate())>> = true;
 
-        template<class Op, class = void> constexpr bool HasContextValid = false;
-        template<class Op> constexpr bool HasContextValid<Op,
-            std::void_t<decltype(std::declval<Op &>().Valid(std::declval<const Validation &>()))>> = true;
-
-        template<class Op, class = void> constexpr bool DynamicSignature = false;
-        template<class Op> constexpr bool DynamicSignature<Op,
-            std::void_t<decltype(std::declval<const Op &>().Signature())>> = true;
+        template<class T, class = void> constexpr bool HasSizedValidate = false;
+        template<class T> constexpr bool HasSizedValidate<T,
+            std::void_t<decltype(std::declval<const T &>().Validate(size_t{}))>> = true;
 
         template<class Op, class = void> constexpr bool HasCreate = false;
         template<class Op> constexpr bool HasCreate<Op, std::void_t<decltype(&Op::Create)>> = true;
 
-        template<class Op, class = void> constexpr bool HasConfigConstructor = false;
-        template<class Op> constexpr bool HasConfigConstructor<Op, std::void_t<typename Op::Config>> =
-            std::is_constructible_v<Op, const typename Op::Config *>;
+        template<class Op, class = void> constexpr bool HasSignature = false;
+        template<class Op> constexpr bool HasSignature<Op,
+            std::void_t<decltype(std::declval<const Op &>().OperationSignature())>> = true;
+    }
 
-        template<class Op, class = void> constexpr size_t PayloadSize = 0;
-        template<class Op> constexpr size_t PayloadSize<Op, std::void_t<typename Op::Config>> = sizeof(typename Op::Config);
+    template<class Op>
+    class Instance final : public Op
+    {
+        Instance(const void *config, std::true_type)
+            : Op{*static_cast<const Binding::Config<Op> *>(config)} { }
+        Instance(const void *, std::false_type) : Op{} { }
 
-        template<class Op, class = void> constexpr bool HasChild = false;
-        template<class Op> constexpr bool HasChild<Op, std::void_t<decltype(Op::ChildSignature)>> = true;
+    public:
+        explicit Instance(const void *config)
+            : Instance(config, std::bool_constant<Binding::Configured<Op>>{}) { }
+    };
 
-        template<class Op, class = void> constexpr bool ForwardsChild = false;
-        template<class Op> constexpr bool ForwardsChild<Op, std::void_t<decltype(Op::ChildSignature)>> =
-            std::is_same_v<decltype(Op::ChildSignature), const OperationEntry::Forward>;
-
+    namespace Binding
+    {
+        // Signatures are needed before construction and may only depend on the tune.
         template<class Op>
-        bool Valid(Op &op, const Validation &validation)
+        OperationSignature Signature(const Instruction &header)
         {
-            if constexpr (HasContextValid<Op>) return op.Valid(validation);
-            else if constexpr (HasSizedValid<Op>) return op.Valid(validation.Bytes);
-            else if constexpr (HasValid<Op>) return op.Valid();
-            else return true;
+            if constexpr (!HasSignature<Op>) return Method<Op>::Signature;
+            else return Instance<Op>(header.Data()).OperationSignature();
         }
 
         template<class Op>
-        OperationSignature Validate(Op &op, const Validation &validation)
+        bool ValidateConfig(const Instruction &header)
         {
-            if constexpr (Configured<Op>)
-            {
-                using C = typename Op::Config;
-                static_assert(alignof(C) <= alignof(Instruction));
-                if (!validation.Data || validation.Bytes < sizeof(C)) return OperationSignature::Invalid();
-                if constexpr (HasSizedValid<const C>)
-                    static_assert(HasSizedValid<Op> || HasContextValid<Op>, "Pass the payload size to the config validator");
-                else if (validation.Bytes != ((sizeof(C) + 3) & ~size_t(3))) return OperationSignature::Invalid();
-            }
-            else if (validation.Bytes) return OperationSignature::Invalid();
-
-            if (!Valid(op, validation)) return OperationSignature::Invalid();
-            if constexpr (ForwardsChild<Op>)
-                return validation.ChildSignature;
+            if (header.Size() < sizeof(Instruction)) return false;
+            const size_t size = header.Size() - sizeof(Instruction);
+            using C = Config<Op>;
+            if constexpr (!Configured<Op>) return size == 0;
             else
             {
-                if constexpr (HasChild<Op>)
+                static_assert(alignof(C) <= alignof(Instruction));
+                if (size < sizeof(C)) return false;
+                if constexpr (HasSizedValidate<C>) return header.Data<C>()->Validate(size);
+                else
                 {
-                    if (validation.ChildSignature != Op::ChildSignature) return OperationSignature::Invalid();
+                    if (size != ((sizeof(C) + 3) & ~size_t(3))) return false;
+                    if constexpr (HasValidate<C>) return header.Data<C>()->Validate();
+                    else return true;
                 }
-                if constexpr (DynamicSignature<Op>) return op.Signature();
-                else return Method<Op>::Signature;
             }
         }
 
@@ -182,40 +158,24 @@ namespace OperationArchitecture
         }
     }
 
-    template<class Op>
-    class Instance final : public Op
-    {
-    public:
-        explicit Instance(const void *config)
-        {
-            if constexpr (Binding::Configured<Op>) Rebind(config);
-        }
-
-        void Rebind(const void *config)
-        {
-            this->_configuration = static_cast<const typename Op::Config *>(config);
-        }
-    };
-
-    // Factories run first to measure storage, then to construct in place.
+    // Factories run once, after all configurations have passed validation.
     // Request memory only through the arena. Hardware setup belongs in Initialize.
     template<class Op>
-    constexpr OperationEntry BindResource(uint32_t id, size_t bytes,
+    constexpr OperationEntry BindResource(uint32_t id, size_t size,
         void *(*create)(StateArena &, const void *))
     {
         OperationEntry entry{id,
-            [](const Validation &validation) {
-                if (!validation.Instance) return OperationSignature::Invalid();
-                return Binding::Validate(*static_cast<Op *>(validation.Instance), validation);
-            },
+            Binding::ValidateConfig<Op>, Binding::Signature<Op>,
             [](const Instruction &, void *instance, Variable **args) __attribute__((always_inline)) {
                 Binding::Method<Op>::Call(*static_cast<Op *>(instance), args);
             }, create, [](void *instance) { static_cast<Op *>(instance)->~Op(); }, true};
-        entry.PayloadSize = bytes;
-        if constexpr (Binding::HasChild<Op>)
-            entry.Children = ChildLayout::Single;
+        entry.PayloadSize = size;
+        if constexpr (Binding::HasValidate<Op>)
+            entry.Validate = [](const Instruction &, void *instance) {
+                return static_cast<Op *>(instance)->Validate();
+            };
         if constexpr (Binding::HasInitialize<Op>)
-            entry.Initialize = [](const void *, void *instance) {
+            entry.Initialize = [](const Instruction &, void *instance) {
                 return Binding::Initialize(*static_cast<Op *>(instance));
             };
         return entry;
@@ -225,30 +185,12 @@ namespace OperationArchitecture
     constexpr OperationEntry Bind(uint32_t id)
     {
         OperationEntry entry{};
-        if constexpr (Binding::Inline<Op>)
+        if constexpr (Binding::HasCreate<Op>)
+            entry = BindResource<Op>(id, Binding::Layout<Op>::PayloadSize, Op::Create);
+        else if constexpr (Binding::Persistent<Op> && Binding::Configured<Op> && !std::is_aggregate_v<Op>)
         {
-            static_assert(!Binding::Persistent<Op>);
-            entry.Id = id;
-            entry.PayloadSize = 0;
-            entry.Children = Op::Children;
-            entry.Validate = [](const Validation &validation) {
-                if (!validation.Header) return OperationSignature::Invalid();
-                const typename Op::Config config{*validation.Header};
-                Instance<Op> operation(&config);
-                if (!Binding::Valid(operation, validation)) return OperationSignature::Invalid();
-                return operation.Signature(validation.ChildSignature);
-            };
-            entry.Run = [](const Instruction &instruction, void *, Variable **args) __attribute__((always_inline)) {
-                const typename Op::Config config{instruction};
-                OPERATION_INLINE_CALL Instance<Op>(&config).Execute(args);
-            };
-        }
-        else if constexpr (Binding::HasCreate<Op>)
-            entry = BindResource<Op>(id, Binding::PayloadSize<Op>, Op::Create);
-        else if constexpr (Binding::HasConfigConstructor<Op> && Binding::Persistent<Op>)
-        {
-            entry = BindResource<Op>(id, sizeof(typename Op::Config), [](StateArena &arena, const void *data) -> void * {
-                return arena.Create<Op>(static_cast<const typename Op::Config *>(data));
+            entry = BindResource<Op>(id, sizeof(Binding::Config<Op>), [](StateArena &arena, const void *data) -> void * {
+                return arena.Create<Op>(*static_cast<const Binding::Config<Op> *>(data));
             });
         }
         else
@@ -256,57 +198,44 @@ namespace OperationArchitecture
             using Adapter = Instance<Op>;
             constexpr bool persistent = Binding::Persistent<Op>;
             entry.Id = id;
-            entry.Validate = [](const Validation &validation) {
-                if constexpr (persistent)
-                {
-                    if (validation.Instance)
-                        return Binding::Validate<Op>(*static_cast<Adapter *>(validation.Instance), validation);
-                }
-                Adapter temporary(validation.Data);
-                return Binding::Validate<Op>(temporary, validation);
-            };
+            entry.PayloadSize = Binding::Layout<Op>::PayloadSize;
+            entry.ValidateConfig = Binding::ValidateConfig<Op>;
+            entry.OperationSignature = Binding::Signature<Op>;
             entry.Run = [](const Instruction &instruction, void *instance, Variable **args) __attribute__((always_inline)) {
-                if constexpr (!persistent)
+                if constexpr (persistent)
+                    Binding::Method<Op>::Call(*static_cast<Adapter *>(instance), args);
+                else
                 {
-                    if (!instance)
-                    {
-                        Adapter temporary(instruction.Data());
-                        Binding::Method<Op>::Call(temporary, args);
-                        return;
-                    }
+                    Adapter temporary(instruction.Data());
+                    Binding::Method<Op>::Call(temporary, args);
                 }
-                Binding::Method<Op>::Call(*static_cast<Adapter *>(instance), args);
             };
-            if constexpr (persistent || Binding::Configured<Op>)
+            if constexpr (persistent)
             {
-                entry.Persistent = persistent;
+                entry.Persistent = true;
                 entry.Create = [](StateArena &arena, const void *data) -> void * {
-                    if constexpr (persistent) return arena.Create<Adapter>(data);
-                    else return new (std::nothrow) Adapter(data); // Live override only.
+                    return arena.Create<Adapter>(data);
                 };
-                entry.Destroy = [](void *instance) {
-                    if constexpr (persistent) static_cast<Adapter *>(instance)->~Adapter();
-                    else delete static_cast<Adapter *>(instance);
-                };
+                entry.Destroy = [](void *instance) { static_cast<Adapter *>(instance)->~Adapter(); };
             }
-            if constexpr (Binding::HasChild<Op>)
+            if constexpr (Binding::HasValidate<Op>)
             {
-                entry.Children = ChildLayout::Single;
-                entry.PayloadSize = Binding::PayloadSize<Op>;
+                entry.Validate = [](const Instruction &instruction, void *instance) {
+                    if constexpr (persistent) return static_cast<Adapter *>(instance)->Validate();
+                    else return Adapter(instruction.Data()).Validate();
+                };
             }
             if constexpr (Binding::HasInitialize<Op>)
             {
-                entry.Initialize = [](const void *data, void *instance) {
+                entry.Initialize = [](const Instruction &instruction, void *instance) {
                     if constexpr (persistent) return Binding::Initialize(*static_cast<Adapter *>(instance));
                     else
                     {
-                        Adapter temporary(data);
+                        Adapter temporary(instruction.Data());
                         return Binding::Initialize(temporary);
                     }
                 };
             }
-            else if constexpr (Binding::Configured<Op> && !Binding::HasChild<Op>)
-                entry.Rebind = [](void *instance, const void *data) { static_cast<Adapter *>(instance)->Rebind(data); };
         }
         return entry;
     }
@@ -317,12 +246,7 @@ namespace OperationArchitecture
     constexpr auto Bind(uint32_t id)
     {
         if constexpr (((Services != nullptr) && ...))
-        {
-            auto entry = Bind<Op<Services...>>(id);
-            // Hardware bindings require setup on restart.
-            entry.Rebind = nullptr;
-            return entry;
-        }
+            return Bind<Op<Services...>>(id);
         else
             return nullptr;
     }

@@ -5,8 +5,8 @@
 
 namespace OperationArchitecture
 {
-    // Used only during validation. A condition prepends an input to its
-    // child's frame, so returns need not start at index zero inside a tune.
+    // A condition prepends an input to its child's frame, so returns
+    // need not start at index zero inside a tune.
     struct OperationSignature
     {
         uint8_t NumberOfReturnVariables;

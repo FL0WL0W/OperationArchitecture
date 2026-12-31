@@ -4,28 +4,37 @@
 
 namespace OperationArchitecture
 {
+    template<const Interpreter *Owner>
     struct Operation_ConditionConfig
     {
-        const Instruction &Header;
+        Instruction ChildHeader;
 
-        template<const Interpreter *Owner>
-        Operation<Owner> Child() const { return {Header.Child()}; }
+        Operation<Owner> Child() const { return {&ChildHeader}; }
+
+        bool Validate(size_t size) const
+        {
+            return ChildHeader.Size() == size && Child().Validate();
+        }
     };
 
     template<const Interpreter *Owner>
-    struct Operation_Condition : ConfiguredOperation<Operation_ConditionConfig>
+    struct Operation_Condition
     {
-        static constexpr ChildLayout Children = ChildLayout::Single;
+        const Operation_ConditionConfig<Owner> &_config;
 
-        OperationSignature Signature(OperationSignature child) const
+        OperationArchitecture::OperationSignature OperationSignature() const
         {
+            const auto child = _config.Child().OperationSignature();
+            if (!child.Valid()) return child;
             return {child.NumberOfReturnVariables, child.NumberOfParameters + 1u, child.FirstReturn + 1u};
         }
+
+        bool Initialize() const { return _config.Child().Initialize(); }
 
         void Execute(Variable **args) const
         {
             if (static_cast<bool>(*args[0]))
-                Configuration().template Child<Owner>().Execute(args + 1);
+                _config.Child().Execute(args + 1);
         }
     };
 }

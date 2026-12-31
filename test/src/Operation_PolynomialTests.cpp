@@ -11,7 +11,7 @@ namespace UnitTests
 	protected:
 		struct Image
 		{
-			Operation_Polynomial::Config config;
+			Operation_PolynomialConfig config;
 			float coefficients[4];
 		};
 		static_assert(sizeof(Image) == 28);
@@ -26,8 +26,8 @@ namespace UnitTests
 	TEST_F(Operation_PolynomialTests, ConfigsAreCorrect)
 	{
 		ASSERT_EQ(&_image.coefficients[0], _image.config.Coefficients());
-		ASSERT_TRUE(_image.config.Valid(sizeof(_image)));
-		ASSERT_FALSE(_image.config.Valid(sizeof(_image) - sizeof(float)));
+		ASSERT_TRUE(_image.config.Validate(sizeof(_image)));
+		ASSERT_FALSE(_image.config.Validate(sizeof(_image) - sizeof(float)));
 	}
 
 	TEST_F(Operation_PolynomialTests, WhenGettingValueWithinLimits_ThenCorrectValueIsReturned)

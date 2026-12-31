@@ -38,6 +38,17 @@ namespace OperationArchitecture
     {
         const Instruction *Address = nullptr;
 
+        [[nodiscard]] bool Validate() const { return Owner->Validate(Address); }
+        [[nodiscard]] bool Validate(OperationArchitecture::OperationSignature expected) const
+        {
+            return Owner->Validate(Address, expected);
+        }
+        [[nodiscard]] OperationArchitecture::OperationSignature OperationSignature() const
+        {
+            return Owner->OperationSignature(Address);
+        }
+        [[nodiscard]] bool Initialize() const { return Owner->Initialize(Address); }
+
         void Execute(Variable **args = nullptr) const
         {
             Owner->Execute(Address, args);

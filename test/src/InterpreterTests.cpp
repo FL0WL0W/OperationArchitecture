@@ -93,6 +93,24 @@ TEST(InterpreterTests, DispatchSkipsGapsAndIsRebuiltOnLoad)
     interpreter.Clear();
 }
 
+TEST(InterpreterTests, DataOffsetsAreBytesAndEndIncludesPadding)
+{
+    struct Image
+    {
+        Instruction header;
+        uint32_t count;
+        uint16_t values[3];
+        uint16_t padding;
+    };
+    const Image image{{0, sizeof(Image)}, 3, {1, 2, 3}, 0};
+    EXPECT_EQ(&image.count, image.header.Data<uint32_t>());
+    EXPECT_EQ(image.values, image.header.Data<uint16_t>(sizeof(image.count)));
+    EXPECT_EQ(&image.padding + 1, image.header.End<uint16_t>());
+
+    const Instruction empty{0, sizeof(Instruction)};
+    EXPECT_EQ(empty.Data(), empty.End());
+}
+
 TEST(InterpreterTests, PackedHeadersCountWordsAndSupportLargeGroups)
 {
     constexpr Instruction largest{4095, 4194300};
@@ -102,7 +120,11 @@ TEST(InterpreterTests, PackedHeadersCountWordsAndSupportLargeGroups)
 
     static Interpreter interpreter;
     static constexpr auto group = Bind<Operation_Group<&interpreter>>(10001);
-    std::vector<Instruction> image(65537, Instruction{0, 4});
+    constexpr uint32_t count = 65536;
+    std::vector<Instruction> image(2 + count * 2);
+    image[1].Word = count;
+    for (size_t i = 2; i < image.size(); i += 2)
+        image[i] = {0, 8}; // Empty group with a zero count.
     const auto bytes = static_cast<uint32_t>(image.size() * sizeof(Instruction));
     image[0] = {0, bytes};
     Root root{};
@@ -118,10 +140,15 @@ TEST(InterpreterTests, RejectsInvalidOperationTablesAndNestedIndices)
         Bind<Operation_Add>(1), Bind<Operation_Subtract>(2),
         Bind<Operation_Multiply>(3), Bind<Operation_Group<&interpreter>>(UINT32_MAX));
     static constexpr uint32_t ids[] = {UINT32_MAX, 3};
-    Instruction group[] = {{0, 12}, {1, 4}, {1, 4}};
+    struct
+    {
+        Instruction header;
+        Operation_GroupConfig<&interpreter> config;
+        Instruction first, second;
+    } group{{0, 16}, {2}, {1, 4}, {1, 4}};
     Root root{{1, 2}};
     auto load = [&](OperationTable table) {
-        return interpreter.Load(group, sizeof(group), table, entries.data(), entries.size(), &root, 1);
+        return interpreter.Load(&group, sizeof(group), table, entries.data(), entries.size(), &root, 1);
     };
     EXPECT_FALSE(load({nullptr, 1}));
     EXPECT_FALSE(load({ids, 0}));
@@ -130,11 +157,11 @@ TEST(InterpreterTests, RejectsInvalidOperationTablesAndNestedIndices)
     EXPECT_FALSE(load({duplicate, 3}));
     const uint32_t unsupported[] = {UINT32_MAX, 3, 42};
     EXPECT_FALSE(load({unsupported, 3}));
-    group[2] = {2, 4};
+    group.second = {2, 4};
     EXPECT_FALSE(load({ids, 2}));
-    group[2] = {4095, 4};
+    group.second = {4095, 4};
     EXPECT_FALSE(load({ids, 2}));
-    group[2] = {1, 4};
+    group.second = {1, 4};
     ASSERT_TRUE(load({ids, 2}));
     Variable result = 5;
     Variable factor = 2;
@@ -170,12 +197,75 @@ TEST(InterpreterTests, TypedCallsKeepOutputsBeforeInputs)
     interpreter.Clear();
 }
 
-TEST(InterpreterTests, InlineOperationsUseTheirRegisteredIdsAndVariableMaps)
+TEST(InterpreterTests, ConfigReferenceAloneIsTemporaryAndOneByteOfStatePersists)
+{
+    struct Read
+    {
+        const uint32_t &_config;
+        uint32_t Execute() const { return _config; }
+    };
+    struct Count
+    {
+        const uint32_t &_config;
+        uint8_t calls = 0;
+        uint32_t Execute() { return _config + ++calls; }
+    };
+    static Interpreter interpreter;
+    static constexpr auto entries = MakeOperations(Bind<Read>(1), Bind<Count>(2));
+    static_assert(std::is_same_v<Binding::Config<Read>, uint32_t>);
+    static_assert(std::is_same_v<decltype(Read::_config), const uint32_t &>);
+    static_assert(!std::is_default_constructible_v<Read>);
+    static_assert(!entries[0].Persistent && entries[1].Persistent);
+    static_assert(entries[0].PayloadSize == sizeof(uint32_t));
+    static constexpr uint32_t ids[] = {1, 2};
+    const struct
+    {
+        Instruction header;
+        uint32_t value;
+    } image[] = {{{0, 8}, 10}, {{1, 8}, 20}};
+    Root roots[] = {{{1, 0}}, {{1, 0}}};
+    ASSERT_TRUE(interpreter.Load(image, sizeof(image), {ids, 2}, entries.data(), entries.size(), roots, 2));
+    EXPECT_EQ(1u, interpreter.InstanceCount());
+    Operation<&interpreter> read{roots[0].Address}, count{roots[1].Address};
+    EXPECT_EQ(10u, read.Execute<uint32_t>());
+    EXPECT_EQ(21u, count.Execute<uint32_t>());
+    EXPECT_EQ(22u, count.Execute<uint32_t>());
+    interpreter.Clear();
+}
+
+TEST(InterpreterTests, EmptyGroupRequiresAZeroCount)
+{
+    static Interpreter interpreter;
+    static constexpr auto entry = Bind<Operation_Group<&interpreter>>(1);
+    static_assert(entry.PayloadSize == sizeof(uint32_t) && !entry.Persistent);
+    static_assert(!entry.Create && !entry.Destroy);
+    const struct
+    {
+        Instruction group;
+        Operation_GroupConfig<&interpreter> config;
+    } image{{0, 8}, {0}};
+    Root root{};
+    const Instruction missingCount{0, 4};
+    EXPECT_FALSE(interpreter.Load(&missingCount, sizeof(missingCount), {&entry.Id, 1}, &entry, 1, &root, 1));
+    ASSERT_TRUE(interpreter.Load(&image, sizeof(image), {&entry.Id, 1}, &entry, 1, &root, 1));
+    Operation<&interpreter> group{root.Address};
+    EXPECT_EQ(OperationSignature{}, group.OperationSignature());
+    group.Execute();
+    EXPECT_EQ(0u, interpreter.InstanceCount());
+    interpreter.Clear();
+}
+
+TEST(InterpreterTests, GroupsPackagesAndConditionsUseTheirRegisteredIdsAndVariableMaps)
 {
     static Interpreter first;
     static Interpreter second;
     static VariableMap firstMap;
     static VariableMap secondMap;
+    static_assert(std::is_same_v<Binding::Config<Operation_Group<&first>>, Operation_GroupConfig<&first>>);
+    static_assert(!std::is_same_v<Operation_GroupConfig<&first>, Operation_GroupConfig<&second>>);
+    static_assert(sizeof(Operation_GroupConfig<&first>) == sizeof(uint32_t));
+    static_assert(sizeof(Operation_PackageConfig<&first>) == sizeof(uint32_t));
+    static_assert(sizeof(Operation_ConditionConfig<&first>) == sizeof(Instruction));
     static constexpr auto a = MakeOperations(
         Bind<Operation_Package<&firstMap, &first>>(1),
         Bind<Operation_Group<&first>>(2),
@@ -189,11 +279,13 @@ TEST(InterpreterTests, InlineOperationsUseTheirRegisteredIdsAndVariableMaps)
     const struct
     {
         Instruction group;
+        Operation_GroupConfig<&first> groupConfig;
         Instruction package;
+        Operation_PackageConfig<&first> config;
+        uint32_t ids[4];
         Instruction condition;
         Instruction add;
-        uint32_t ids[4];
-    } image{{0, 32}, {1, 28}, {2, 8}, {3, 4}, {1, 2, 3, 0}};
+    } image{{0, 40}, {1}, {1, 32}, {4}, {1, 2, 3, 0}, {2, 8}, {3, 4}};
 
     static constexpr uint32_t ids[] = {2, 1, 3, 4};
     firstMap.Initialize(3);
@@ -221,11 +313,17 @@ TEST(InterpreterTests, InlineOperationsUseTheirRegisteredIdsAndVariableMaps)
     secondMap.Clear();
 }
 
-TEST(InterpreterTests, EveryLookupWorksAfterAnyOtherLookupOrRowChange)
+TEST(InterpreterTests, EveryPersistentRowIsReachableAfterAnyOtherLookup)
 {
-    struct Read : ConfiguredOperation<uint32_t>
+    struct Read
     {
-        uint32_t Execute() const { return Configuration(); }
+        const uint32_t &_config;
+        uint32_t Execute() const { return _config; }
+    };
+    struct Stateful : Read
+    {
+        uint32_t calls = 0;
+        uint32_t Execute() { ++calls; return _config; }
     };
     struct Item
     {
@@ -233,50 +331,27 @@ TEST(InterpreterTests, EveryLookupWorksAfterAnyOtherLookupOrRowChange)
         uint32_t value;
     };
     static Interpreter interpreter;
-    static constexpr auto entry = Bind<Read>(1);
+    static constexpr auto entries = MakeOperations(Bind<Read>(1), Bind<Stateful>(2));
+    static constexpr uint32_t ids[] = {1, 2};
     constexpr size_t count = 9;
     Item image[count];
     Root roots[count];
-    uint32_t overrides[count];
     for (uint32_t i = 0; i < count; ++i)
     {
-        image[i] = {{0, sizeof(Item)}, i};
+        image[i] = {{static_cast<uint16_t>(i % 2), sizeof(Item)}, i};
         roots[i] = {{1, 0}};
-        overrides[i] = i + 100;
     }
-    ASSERT_TRUE(interpreter.Load(image, sizeof(image), {&entry.Id, 1}, &entry, 1, roots, count));
+    ASSERT_TRUE(interpreter.Load(image, sizeof(image), {ids, 2}, entries.data(), entries.size(), roots, count));
+    ASSERT_EQ(4u, interpreter.InstanceCount());
     auto read = [&](size_t i) {
         return Operation<&interpreter>{roots[i].Address}.Execute<uint32_t>();
     };
-
-    // Leave gaps before, between and after the stored rows.
-    for (size_t i : {5, 1, 7, 3})
-    {
-        ASSERT_TRUE(interpreter.Override(roots[i].Address, &overrides[i], sizeof(uint32_t)));
-        EXPECT_EQ(overrides[i], read(i));
-    }
     for (size_t from = 0; from < count; ++from)
-    {
         for (size_t to = 0; to < count; ++to)
         {
-            EXPECT_EQ(from % 2 ? overrides[from] : from, read(from));
-            EXPECT_EQ(to % 2 ? overrides[to] : to, read(to));
+            EXPECT_EQ(from, read(from));
+            EXPECT_EQ(to, read(to));
         }
-    }
-
-    for (size_t i : {3, 1, 5, 7})
-    {
-        EXPECT_EQ(overrides[7], read(7));
-        ASSERT_TRUE(interpreter.Reset(roots[i].Address));
-        EXPECT_EQ(i, read(i));
-    }
-    EXPECT_EQ(0u, interpreter.InstanceCount());
-    // Re-enable lookup after the last override was removed, including row zero.
-    ASSERT_TRUE(interpreter.Override(roots[0].Address, &overrides[0], sizeof(uint32_t)));
-    EXPECT_EQ(overrides[0], read(0));
-    EXPECT_EQ(1u, read(1));
-    ASSERT_TRUE(interpreter.Reset(roots[0].Address));
-    EXPECT_EQ(0u, read(0));
     interpreter.Clear();
 }
 
@@ -297,9 +372,14 @@ TEST(InterpreterTests, GroupResumesAfterNestedCallMovesCursorPastItsChildren)
     static constexpr auto entries = MakeOperations(
         Bind<Operation_Group<&interpreter>>(1), Bind<Counter>(2), Bind<InvokeCallback>(3));
     static constexpr uint32_t ids[] = {1, 2, 3};
-    const Instruction image[] = {{0, 16}, {1, 4}, {2, 4}, {1, 4}, {1, 4}};
+    const struct
+    {
+        Instruction group;
+        Operation_GroupConfig<&interpreter> config;
+        Instruction first, invoke, second, callback;
+    } image{{0, 20}, {3}, {1, 4}, {2, 4}, {1, 4}, {1, 4}};
     Root roots[] = {{{1, 0}}, {{1, 0}}};
-    ASSERT_TRUE(interpreter.Load(image, sizeof(image), {ids, 3}, entries.data(), entries.size(), roots, 2));
+    ASSERT_TRUE(interpreter.Load(&image, sizeof(image), {ids, 3}, entries.data(), entries.size(), roots, 2));
     Operation<&interpreter> group{roots[0].Address};
     callback = {roots[1].Address};
     EXPECT_EQ(1, callback.Execute<int>());
@@ -316,18 +396,36 @@ namespace
     struct LifecycleConfig
     {
         int32_t Value;
-        bool Valid() const { return Value >= 0; }
+        bool Validate() const { return Value >= 0; }
     };
 
-    struct LifecycleOperation : ConfiguredOperation<LifecycleConfig>
+    struct LifecycleOperation
     {
+        const LifecycleConfig &_config;
+
         static inline int constructed;
         static inline int destroyed;
         static inline int initialized;
         static inline int active;
         bool started = false;
 
-        LifecycleOperation() { ++constructed; }
+        static inline int validated;
+        static inline int expectedInstances;
+        int *resource = nullptr;
+
+        explicit LifecycleOperation(const LifecycleConfig &config, int *resource)
+            : _config(config), resource(resource) { ++constructed; }
+        static void *Create(StateArena &arena, const void *data)
+        {
+            auto *value = arena.Create<int>(42);
+            return arena.Create<LifecycleOperation>(*static_cast<const LifecycleConfig *>(data), value);
+        }
+        bool Validate() const
+        {
+            ++validated;
+            return resource && *resource == 42 && !started && !active &&
+                (!expectedInstances || constructed == expectedInstances) && _config.Value != 13;
+        }
         ~LifecycleOperation()
         {
             if (started) --active;
@@ -337,17 +435,17 @@ namespace
         bool Initialize()
         {
             ++initialized;
-            if (!Configuration().Value) return false;
+            if (!_config.Value) return false;
             started = true;
             ++active;
             return true;
         }
 
-        int Execute() const { return started ? Configuration().Value : -1; }
+        int Execute() const { return started ? _config.Value : -1; }
     };
 }
 
-TEST(InterpreterTests, ValidatesAllRootsBeforeInitializationAndReusesTheValidatedInstances)
+TEST(InterpreterTests, ValidatesAllRootsBeforeConstructionAndInitialization)
 {
     static Interpreter interpreter;
     static constexpr auto entry = Bind<LifecycleOperation>(1);
@@ -361,18 +459,32 @@ TEST(InterpreterTests, ValidatesAllRootsBeforeInitializationAndReusesTheValidate
     Root roots[] = {{{1, 0}}, {{1, 0}}, {{1, 0}}};
     auto load = [&] {
         LifecycleOperation::constructed = 0;
+        LifecycleOperation::validated = 0;
         LifecycleOperation::destroyed = 0;
         LifecycleOperation::initialized = 0;
         return interpreter.Load(image, sizeof(image), {&entry.Id, 1}, &entry, 1, roots, 3);
     };
 
+    LifecycleOperation::expectedInstances = 3;
     EXPECT_FALSE(load());
+    EXPECT_EQ(0, LifecycleOperation::validated);
+    EXPECT_EQ(0, LifecycleOperation::constructed);
     EXPECT_EQ(0, LifecycleOperation::initialized);
     EXPECT_EQ(LifecycleOperation::constructed, LifecycleOperation::destroyed);
     EXPECT_EQ(0u, interpreter.InstanceCount());
 
+    image[1].config.Value = 13;
+    EXPECT_FALSE(load());
+    EXPECT_EQ(3, LifecycleOperation::constructed);
+    EXPECT_EQ(2, LifecycleOperation::validated);
+    EXPECT_EQ(0, LifecycleOperation::initialized);
+    EXPECT_EQ(3, LifecycleOperation::destroyed);
+    EXPECT_EQ(0u, interpreter.StateBytes());
+    for (const auto &root : roots) EXPECT_EQ(nullptr, root.Address);
+
     image[1].config.Value = 0;
     EXPECT_FALSE(load());
+    EXPECT_EQ(3, LifecycleOperation::validated);
     EXPECT_EQ(2, LifecycleOperation::initialized);
     EXPECT_EQ(0, LifecycleOperation::active);
     EXPECT_EQ(3, LifecycleOperation::destroyed);
@@ -380,7 +492,10 @@ TEST(InterpreterTests, ValidatesAllRootsBeforeInitializationAndReusesTheValidate
     for (const auto &root : roots) EXPECT_EQ(nullptr, root.Address);
 
     image[1].config.Value = 8;
-    ASSERT_TRUE(load());
+    const bool loaded = load();
+    LifecycleOperation::expectedInstances = 0;
+    ASSERT_TRUE(loaded);
+    EXPECT_EQ(3, LifecycleOperation::validated);
     EXPECT_EQ(3, LifecycleOperation::constructed);
     EXPECT_EQ(3, LifecycleOperation::initialized);
     EXPECT_EQ(3, LifecycleOperation::active);
@@ -390,28 +505,230 @@ TEST(InterpreterTests, ValidatesAllRootsBeforeInitializationAndReusesTheValidate
     EXPECT_EQ(0, LifecycleOperation::active);
 }
 
-TEST(InterpreterTests, OverrideValidatesTheProposedConfigBeforeRebinding)
+TEST(InterpreterTests, StatelessRuntimeChecksCoverNestedInstructionsBeforeSetup)
 {
-    struct Read : ConfiguredOperation<LifecycleConfig>
+    static int limit, initializations;
+    struct Read
     {
-        int Execute() const { return Configuration().Value; }
+        const LifecycleConfig &_config;
+        bool Validate() const { return _config.Value <= limit; }
+        int Execute() const { return _config.Value; }
     };
+    struct Setup { void Initialize() { ++initializations; } };
     static Interpreter interpreter;
-    static constexpr auto entry = Bind<Read>(1);
+    static constexpr auto entries = MakeOperations(Bind<Operation_Group<&interpreter>>(1),
+        Bind<Setup>(2), Bind<Read>(3));
+    static_assert(!entries[2].Persistent);
+    static constexpr uint32_t ids[] = {1, 2, 3};
     const struct
     {
-        Instruction instruction;
+        Instruction group;
+        Operation_GroupConfig<&interpreter> groupConfig;
+        Instruction setup, read;
         LifecycleConfig config;
-    } image{{0, 8}, {10}};
+    } image{{0, 20}, {2}, {1, 4}, {2, 8}, {3}};
     Root root{{1, 0}};
-    ASSERT_TRUE(interpreter.Load(&image, sizeof(image), {&entry.Id, 1}, &entry, 1, &root, 1));
-    Operation<&interpreter> read{root.Address};
-    const LifecycleConfig good{42};
-    const LifecycleConfig bad{-1};
-    ASSERT_TRUE(interpreter.Override(root.Address, &good, sizeof(good)));
-    EXPECT_FALSE(interpreter.Override(root.Address, &bad, sizeof(bad)));
-    EXPECT_EQ(42, read.Execute<int>());
+    auto load = [&] {
+        return interpreter.Load(&image, sizeof(image), {ids, 3}, entries.data(), entries.size(), &root, 1);
+    };
+    limit = 2;
+    initializations = 0;
+    EXPECT_FALSE(load());
+    EXPECT_EQ(0, initializations);
+    limit = 3;
+    ASSERT_TRUE(load());
+    EXPECT_EQ(1, initializations);
+    EXPECT_EQ(3, Operation<&interpreter>{root.Address}.Execute<int>());
+    EXPECT_EQ(0u, interpreter.InstanceCount());
     interpreter.Clear();
+}
+
+namespace
+{
+    template<const Interpreter *Owner>
+    struct PrefixConfig
+    {
+        uint32_t Bytes;
+        const Instruction *Source() const
+        {
+            return reinterpret_cast<const Instruction *>(reinterpret_cast<const uint8_t *>(this) + Bytes);
+        }
+        bool Validate(size_t size) const
+        {
+            if (Bytes < sizeof(*this) || Bytes > size) return false;
+            const auto *op = Source();
+            return Owner->Validate(op, {1, 0}) && Bytes + op->Size() == size;
+        }
+    };
+    template<const Interpreter *Owner>
+    struct PrefixedChild
+    {
+        const PrefixConfig<Owner> &_config;
+
+        bool Initialize() { return Owner->Initialize(_config.Source()); }
+        void Execute() const {}
+    };
+}
+
+TEST(InterpreterTests, VariablePrefixIsCheckedBeforeLoadingTheOperation)
+{
+    static Interpreter interpreter;
+    struct Read
+    {
+        const LifecycleConfig &_config;
+
+        int Execute() const { return _config.Value; }
+    };
+    static constexpr auto entries = MakeOperations(Bind<PrefixedChild<&interpreter>>(1), Bind<Read>(2));
+    static constexpr uint32_t ids[] = {1, 2};
+    struct
+    {
+        Instruction parent;
+        PrefixConfig<&interpreter> prefix;
+        uint32_t data[2];
+        Instruction child;
+        LifecycleConfig value;
+    } image{{0, 24}, {12}, {Instruction{1, 8}.Word, 10}, {1, 8}, {10}};
+    Root root{};
+    const auto load = [&] {
+        return interpreter.Load(&image, sizeof(image), {ids, 2}, entries.data(), entries.size(), &root, 1);
+    };
+
+    ASSERT_TRUE(load());
+    const auto *fake = reinterpret_cast<const Instruction *>(image.data);
+    EXPECT_FALSE(interpreter.OperationSignature(fake).Valid());
+    EXPECT_FALSE(interpreter.Initialize(fake));
+    interpreter.Clear();
+
+    // Too small for the config, unaligned, missing child, or outside the instruction.
+    for (uint32_t bytes : {0u, 11u, 20u, UINT32_MAX})
+    {
+        image.prefix.Bytes = bytes;
+        EXPECT_FALSE(load());
+    }
+    const Instruction truncated{0, 4};
+    EXPECT_FALSE(interpreter.Load(&truncated, 4, {ids, 2}, entries.data(), entries.size(), &root, 1));
+}
+
+TEST(InterpreterTests, ParentControlsChildSignaturesDataAndInitializationOrder)
+{
+    static std::vector<int> order;
+    static bool startParent;
+    struct Source
+    {
+        void Initialize() { order.push_back(1); }
+        int Execute() const { return 42; }
+    };
+    struct Sink
+    {
+        void Initialize() { order.push_back(3); }
+        void Execute(int) {}
+    };
+    static Interpreter interpreter;
+    struct ParentConfig
+    {
+        Instruction Source;
+
+        const Instruction *SinkAddress() const
+        {
+            return reinterpret_cast<const Instruction *>(Source.End() + sizeof(uint32_t));
+        }
+
+        bool Validate(size_t size) const
+        {
+            if (!interpreter.Validate(&Source, {1, 0}) ||
+                Source.Size() + sizeof(uint32_t) > size) return false;
+            const Operation<&interpreter> sink{SinkAddress()};
+            return sink.Validate({0, 1}) &&
+                   Source.Size() + sizeof(uint32_t) + sink.Address->Size() == size;
+        }
+    };
+    struct Parent
+    {
+        const ParentConfig &_config;
+
+        OperationArchitecture::OperationSignature OperationSignature() const { return {}; }
+        bool Initialize()
+        {
+            if (!interpreter.Initialize(&_config.Source)) return false;
+            order.push_back(2);
+            return startParent && interpreter.Initialize(_config.SinkAddress());
+        }
+        void Execute(Variable **) const {}
+    };
+
+    static constexpr auto entries = MakeOperations(Bind<Parent>(1), Bind<Source>(2), Bind<Sink>(3));
+    static constexpr uint32_t ids[] = {1, 2, 3};
+    // The data word resembles a valid instruction but must never be visited.
+    Instruction image[] = {{0, 16}, {1, 4}, {1, 4}, {2, 4}};
+    Root root{};
+    auto load = [&] {
+        order.clear();
+        return interpreter.Load(image, sizeof(image), {ids, 3}, entries.data(), entries.size(), &root, 1);
+    };
+    startParent = true;
+    ASSERT_TRUE(load());
+    EXPECT_EQ(order, (std::vector<int>{1, 2, 3}));
+
+    startParent = false;
+    EXPECT_FALSE(load());
+    EXPECT_EQ(order, (std::vector<int>{1, 2}));
+    EXPECT_EQ(nullptr, root.Address);
+
+    startParent = true;
+    image[3] = {1, 4};
+    EXPECT_FALSE(load());
+    EXPECT_TRUE(order.empty());
+    image[3] = {2, 8};
+    EXPECT_FALSE(load());
+    EXPECT_TRUE(order.empty());
+}
+
+TEST(InterpreterTests, InitializationMustCoverEachValidatedInstructionExactlyOnce)
+{
+    static Interpreter interpreter;
+    static unsigned repetitions;
+    static unsigned starts;
+    struct Setup { void Initialize() { ++starts; } };
+    struct ParentConfig
+    {
+        Instruction Child;
+        bool Validate() const { return interpreter.Validate(&Child); }
+    };
+    struct Parent
+    {
+        const ParentConfig &_config;
+
+        OperationArchitecture::OperationSignature OperationSignature() const
+        {
+            return interpreter.OperationSignature(&_config.Child);
+        }
+        bool Initialize()
+        {
+            const Operation<&interpreter> child{&_config.Child};
+            for (unsigned i = 0; i < repetitions; ++i)
+                if (!child.Initialize()) return false;
+            return true;
+        }
+        void Execute(Variable **) const {}
+    };
+    static constexpr auto entries = MakeOperations(Bind<Parent>(1), Bind<Setup>(2));
+    static constexpr uint32_t ids[] = {1, 2};
+    const Instruction image[] = {{0, 8}, {1, 4}};
+    Root root{};
+    for (repetitions = 0; repetitions <= 2; ++repetitions)
+    {
+        starts = 0;
+        EXPECT_EQ(repetitions == 1, interpreter.Load(image, sizeof(image), {ids, 2},
+            entries.data(), entries.size(), &root, 1));
+        const Operation<&interpreter> child{&image[1]};
+        EXPECT_FALSE(child.Validate());
+        EXPECT_EQ(repetitions == 1, child.OperationSignature().Valid());
+        EXPECT_FALSE(child.Validate({}));
+        EXPECT_EQ(repetitions == 1, child.Initialize());
+        EXPECT_EQ(repetitions ? 1u : 0u, starts);
+        interpreter.Clear();
+    }
 }
 
 TEST(InterpreterTests, EqualCountsCannotSwapInputsAndOutputs)
@@ -422,22 +739,88 @@ TEST(InterpreterTests, EqualCountsCannotSwapInputsAndOutputs)
     static constexpr auto entries = MakeOperations(
         Bind<Operation_Group<&interpreter>>(1), Bind<Source>(2), Bind<Sink>(3));
     static constexpr uint32_t ids[] = {1, 2, 3};
-    const Instruction image[] = {{0, 12}, {1, 4}, {2, 4}};
+    const struct
+    {
+        Instruction group;
+        Operation_GroupConfig<&interpreter> config;
+        Instruction source, sink;
+    } image{{0, 16}, {2}, {1, 4}, {2, 4}};
     Root root{{1, 0}};
-    EXPECT_FALSE(interpreter.Load(image + 2, sizeof(Instruction), {ids, 3}, entries.data(), entries.size(), &root, 1));
-    EXPECT_FALSE(interpreter.Load(image, sizeof(image), {ids, 3}, entries.data(), entries.size(), &root, 1));
+    EXPECT_FALSE(interpreter.Load(&image.sink, sizeof(Instruction), {ids, 3}, entries.data(), entries.size(), &root, 1));
+    EXPECT_FALSE(interpreter.Load(&image, sizeof(image), {ids, 3}, entries.data(), entries.size(), &root, 1));
     root.Signature = {0, 1};
-    EXPECT_FALSE(interpreter.Load(image + 1, sizeof(Instruction), {ids, 3}, entries.data(), entries.size(), &root, 1));
-    EXPECT_FALSE(interpreter.Load(image, sizeof(image), {ids, 3}, entries.data(), entries.size(), &root, 1));
+    EXPECT_FALSE(interpreter.Load(&image.source, sizeof(Instruction), {ids, 3}, entries.data(), entries.size(), &root, 1));
+    EXPECT_FALSE(interpreter.Load(&image, sizeof(image), {ids, 3}, entries.data(), entries.size(), &root, 1));
 }
 
-TEST(InterpreterTests, OverrideCannotChangeDirectionsOrOverflowTheArgumentLimit)
+TEST(InterpreterTests, SignatureQueriesDoNotRepeatValidationOrReadInvalidConfigs)
 {
-    struct Raw : ConfiguredOperation<uint32_t>
+    static Interpreter interpreter;
+    static unsigned validations, signatures;
+    struct FrameConfig
     {
-        OperationSignature Signature() const
+        uint32_t Inputs;
+        bool Validate() const
         {
-            return Configuration() ? OperationSignature{0, Configuration()} : OperationSignature{1, 0};
+            ++validations;
+            return Inputs != 0;
+        }
+    };
+    struct Frame
+    {
+        const FrameConfig &_config;
+
+        OperationArchitecture::OperationSignature OperationSignature() const
+        {
+            ++signatures;
+            return {0, _config.Inputs};
+        }
+        void Execute(Variable **) const {}
+    };
+    static constexpr auto entries = MakeOperations(Bind<Operation_Group<&interpreter>>(1), Bind<Frame>(2));
+    static constexpr uint32_t ids[] = {1, 2};
+    struct
+    {
+        Instruction group;
+        Operation_GroupConfig<&interpreter> groupConfig;
+        Instruction frame;
+        FrameConfig config;
+    } image{{0, 16}, {1}, {1, 8}, {2}};
+    Root root{{0, 2}};
+    const Operation<&interpreter> group{&image.group};
+    const Operation<&interpreter> frame{&image.frame};
+    validations = signatures = 0;
+    EXPECT_FALSE(group.OperationSignature().Valid());
+    ASSERT_TRUE(interpreter.Load(&image, sizeof(image), {ids, 2}, entries.data(), entries.size(), &root, 1));
+    EXPECT_EQ(1u, validations);
+    EXPECT_EQ(1u, signatures);
+    EXPECT_EQ(root.Signature, group.OperationSignature());
+    EXPECT_EQ(root.Signature, frame.OperationSignature());
+    EXPECT_EQ(1u, validations);
+    EXPECT_EQ(3u, signatures);
+
+    interpreter.Clear();
+    image.config.Inputs = 0;
+    EXPECT_FALSE(interpreter.Load(&image, sizeof(image), {ids, 2}, entries.data(), entries.size(), &root, 1));
+    EXPECT_EQ(2u, validations);
+    EXPECT_EQ(3u, signatures);
+    EXPECT_FALSE(frame.OperationSignature().Valid());
+}
+
+TEST(InterpreterTests, RejectsIncompatibleDirectionsAndOverflowOfTheArgumentLimit)
+{
+    struct RawConfig
+    {
+        uint32_t Count;
+    };
+    struct Raw
+    {
+        const RawConfig &_config;
+
+        OperationArchitecture::OperationSignature OperationSignature() const
+        {
+            using Signature = OperationArchitecture::OperationSignature;
+            return _config.Count ? Signature{0, _config.Count} : Signature{1, 0};
         }
         void Execute(Variable **) {}
     };
@@ -447,20 +830,19 @@ TEST(InterpreterTests, OverrideCannotChangeDirectionsOrOverflowTheArgumentLimit)
     {
         Instruction condition;
         Instruction raw;
-        uint32_t count;
-    } image{{1, 12}, {0, 8}, 0};
+        RawConfig config;
+    } image{{1, 12}, {0, 8}, {0}};
     static constexpr uint32_t ids[] = {1, 2};
     Root root{{1, 0}};
     ASSERT_TRUE(interpreter.Load(&image.raw, 8, {ids, 2}, entries.data(), entries.size(), &root, 1));
-    const uint32_t one = 1;
-    EXPECT_FALSE(interpreter.Override(root.Address, &one, sizeof(one)));
-    EXPECT_EQ(0u, interpreter.InstanceCount());
     interpreter.Clear();
+    image.config.Count = 1;
+    EXPECT_FALSE(interpreter.Load(&image.raw, 8, {ids, 2}, entries.data(), entries.size(), &root, 1));
     root.Signature = {0, 255};
-    image.count = 255;
+    image.config.Count = 255;
     ASSERT_TRUE(interpreter.Load(&image.raw, 8, {ids, 2}, entries.data(), entries.size(), &root, 1));
     EXPECT_FALSE(interpreter.Load(&image, sizeof(image), {ids, 2}, entries.data(), entries.size(), &root, 1));
-    image.count = 256;
+    image.config.Count = 256;
     EXPECT_FALSE(interpreter.Load(&image.raw, 8, {ids, 2}, entries.data(), entries.size(), &root, 1));
 }
 
@@ -472,9 +854,10 @@ TEST(InterpreterTests, PackagesUseValidatedIdsAndRequireArgumentsForZeroIds)
     struct
     {
         Instruction package;
-        Instruction add;
+        Operation_PackageConfig<&interpreter> config;
         uint32_t ids[3];
-    } image{{0, 20}, {1, 4}, {1, 1, 2}};
+        Instruction add;
+    } image{{0, 24}, {3}, {1, 1, 2}, {1, 4}};
     static constexpr uint32_t ids[] = {10000, 10010};
     variables.Initialize(2);
     *variables.Get(1) = 3;
@@ -504,10 +887,11 @@ TEST(InterpreterTests, PackagesPreserveConditionalReturnPosition)
     struct
     {
         Instruction package;
+        Operation_PackageConfig<&interpreter> config;
+        uint32_t ids[4];
         Instruction condition;
         Instruction add;
-        uint32_t ids[4];
-    } image{{0, 28}, {1, 8}, {2, 4}, {1, 0, 2, 3}};
+    } image{{0, 32}, {4}, {1, 0, 2, 3}, {1, 8}, {2, 4}};
     static constexpr uint32_t ids[] = {10000, 10023, 10010};
     variables.Initialize(3);
     *variables.Get(1) = true;
@@ -516,6 +900,7 @@ TEST(InterpreterTests, PackagesPreserveConditionalReturnPosition)
     Root root{{1, 0}};
     auto load = [&] { return interpreter.Load(&image, sizeof(image), {ids, 3}, entries.data(), entries.size(), &root, 1); };
     ASSERT_TRUE(load());
+    EXPECT_EQ(root.Signature, Operation<&interpreter>{root.Address}.OperationSignature());
     EXPECT_EQ(15, Operation<&interpreter>{root.Address}.Execute<int>());
     interpreter.Clear();
     image.ids[0] = 0;
@@ -558,10 +943,12 @@ namespace
         float Gain;
     };
 
-    struct Accumulate : ConfiguredOperation<AccumulateConfig>
+    struct Accumulate
     {
+        const AccumulateConfig &_config;
+
         float State = 0;
-        float Execute(float input) { return State += input * Configuration().Gain; }
+        float Execute(float input) { return State += input * _config.Gain; }
     };
     struct Pair
     {
@@ -586,7 +973,7 @@ namespace
     };
 }
 
-TEST(InterpreterTests, GroupWalkPreservesStateAcrossOverridesAndResets)
+TEST(InterpreterTests, GroupWalkPreservesStateAcrossExecutions)
 {
     alignas(std::max_align_t) static uint8_t storage[512];
     static Interpreter interpreter(storage, sizeof(storage));
@@ -596,20 +983,18 @@ TEST(InterpreterTests, GroupWalkPreservesStateAcrossOverridesAndResets)
         MakeOperations(Bind<Accumulate>(50001), Bind<Pair>(50002), Bind<Sink>(50003)));
 
     InstructionImage image;
-    const auto root = image.open(10001);
-    size_t convert;
-    size_t state;
+    const auto root = image.openGroup(8);
     image.package({1}, [&] { image.constant(UINT8, uint8_t{1}); });
     image.package({2}, [&] { image.constant(FLOAT, 3.5f); });
     image.package({3, 1, 2}, [&] { image.leaf(10010); });
-    image.package({4, 3}, [&] { convert = image.leaf(10022, Operation_UnitConversionConfig{2, 1}); });
+    image.package({4, 3}, [&] { image.leaf(10022, Operation_UnitConversionConfig{2, 1}); });
     image.package({5, 6, 4}, [&] { image.leaf(50002); });
     image.package({7, 8, 1}, [&] {
         const auto condition = image.open(10023);
         image.leaf(50001, AccumulateConfig{1});
         image.close(condition);
     });
-    image.package({9, 1}, [&] { state = image.leaf(50001, AccumulateConfig{1}); });
+    image.package({9, 1}, [&] { image.leaf(50001, AccumulateConfig{1}); });
     image.package({9}, [&] { image.leaf(50003); });
     image.close(root);
 
@@ -627,28 +1012,16 @@ TEST(InterpreterTests, GroupWalkPreservesStateAcrossOverridesAndResets)
     EXPECT_EQ(VOID, variables.Get(8)->Type);
 
     *variables.Get(7) = true;
-    Operation_UnitConversionConfig ram{4, 2};
-    AccumulateConfig gain{3};
-    EXPECT_FALSE(interpreter.Override(image.at(convert + 1), &ram, sizeof(ram)));
-    EXPECT_FALSE(interpreter.Override(image.at(convert), &ram, 4));
-    ASSERT_TRUE(interpreter.Override(image.at(convert), &ram, sizeof(ram)));
-    ASSERT_TRUE(interpreter.Override(image.at(convert), &ram, sizeof(ram)));
-    ASSERT_TRUE(interpreter.Override(image.at(state), &gain, sizeof(gain)));
-    run.Execute();
-    EXPECT_EQ(3u, interpreter.InstanceCount());
-    EXPECT_EQ(stateBytes, interpreter.StateBytes());
-    EXPECT_FLOAT_EQ(4, Sink::last);
-    EXPECT_FLOAT_EQ(20, float(*variables.Get(4)));
-    EXPECT_FLOAT_EQ(1, float(*variables.Get(8)));
-
-    ASSERT_TRUE(interpreter.Reset(image.at(convert)));
-    ASSERT_TRUE(interpreter.Reset(image.at(state)));
     run.Execute();
     EXPECT_EQ(2u, interpreter.InstanceCount());
-    EXPECT_FLOAT_EQ(5, Sink::last);
+    EXPECT_EQ(stateBytes, interpreter.StateBytes());
+    EXPECT_FLOAT_EQ(2, Sink::last);
     EXPECT_FLOAT_EQ(10, float(*variables.Get(4)));
+    EXPECT_FLOAT_EQ(1, float(*variables.Get(8)));
+    run.Execute();
+    EXPECT_FLOAT_EQ(3, Sink::last);
+    EXPECT_FLOAT_EQ(2, float(*variables.Get(8)));
     interpreter.Clear();
-    EXPECT_FALSE(interpreter.Reset(image.at(convert)));
     variables.Clear();
 }
 
@@ -658,7 +1031,8 @@ TEST(InterpreterTests, RejectsTruncatedGroupsAndOutOfRangeVariableIds)
     static VariableMap variables;
     constexpr auto &entries = CoreOperations<&variables, &interpreter>;
     InstructionImage image;
-    const auto group = image.open(10001);
+    const auto group = image.openGroup(1);
+    const size_t package = image.words.size();
     image.package({1}, [&] { image.constant(UINT8, uint8_t{1}); });
     image.close(group);
     variables.Initialize(1);
@@ -669,7 +1043,7 @@ TEST(InterpreterTests, RejectsTruncatedGroupsAndOutOfRangeVariableIds)
     ASSERT_TRUE(load(image.bytes()));
     for (size_t bytes = 0; bytes < image.bytes(); ++bytes)
         EXPECT_FALSE(load(bytes)) << bytes;
-    image.words.back() = 2;
+    image.words[package + 2] = 2; // First variable ID.
     EXPECT_FALSE(load(image.bytes()));
     variables.Clear();
 }
@@ -699,10 +1073,14 @@ TEST(InterpreterTests, RejectsInvalidInstructionsAndExcessiveNesting)
     deep.operationIds = {10001};
     for (uint32_t i = 17; i; --i)
     {
-        deep.append(i);
+        deep.append(i * 2);
+        deep.append(uint32_t(i > 1));
     }
     root.Signature = {};
     EXPECT_FALSE(load(deep));
+    deep.words.erase(deep.words.begin(), deep.words.begin() + 2);
+    ASSERT_TRUE(load(deep)); // Exactly 16 levels.
+    interpreter.Clear();
 }
 
 TEST(InterpreterTests, FailedResourceConstructionReleasesEarlierInstances)
@@ -713,17 +1091,62 @@ TEST(InterpreterTests, FailedResourceConstructionReleasesEarlierInstances)
         BindResource<Resource>(2, 0, [](StateArena &, const void *) -> void * { return nullptr; }),
         Bind<Operation_Group<&interpreter>>(10001));
     static constexpr uint32_t ids[] = {10001, 1, 2};
-    const Instruction failed[] = {{0, 12}, {1, 4}, {2, 4}};
+    const struct
+    {
+        Instruction group;
+        Operation_GroupConfig<&interpreter> config;
+        Instruction first, second;
+    } failed{{0, 16}, {2}, {1, 4}, {2, 4}};
     Root root{};
     Resource::created = 0;
-    EXPECT_FALSE(interpreter.Load(failed, sizeof(failed), {ids, 3}, resources.data(), resources.size(), &root, 1));
+    EXPECT_FALSE(interpreter.Load(&failed, sizeof(failed), {ids, 3}, resources.data(), resources.size(), &root, 1));
     EXPECT_EQ(1, Resource::created);
     EXPECT_EQ(0, Resource::live);
     EXPECT_EQ(nullptr, root.Address);
     EXPECT_EQ(0u, interpreter.InstanceCount());
 }
 
-TEST(InterpreterTests, FixedStateFitsExactlyAndRejectsOverflowBeforeConstruction)
+TEST(InterpreterTests, ExhaustionUnwindsEarlierInstancesAndAllowsRetry)
+{
+    alignas(std::max_align_t) uint8_t storage[256];
+    Interpreter interpreter(storage, sizeof(storage));
+    VariableMap variables;
+    const auto entry = Bind<LifecycleOperation>(1);
+    struct Item
+    {
+        Instruction header{0, sizeof(Item)};
+        LifecycleConfig config{7};
+    };
+    const Item image[] = {{}, {}};
+    Root roots[] = {{{1, 0}}, {{1, 0}}};
+    auto load = [&](Interpreter &owner, size_t count) {
+        return owner.Load(image, count * sizeof(Item), {&entry.Id, 1}, &entry, 1, roots, count, &variables, 1);
+    };
+
+    // Leave one byte too little for the second object, after both rows fit.
+    ASSERT_TRUE(load(interpreter, 2));
+    const size_t bytes = interpreter.StateBytes();
+    interpreter.Clear();
+    Interpreter small(storage, bytes - 1);
+    LifecycleOperation::constructed = LifecycleOperation::destroyed = LifecycleOperation::initialized = 0;
+    EXPECT_FALSE(load(small, 2));
+    EXPECT_EQ(1, LifecycleOperation::constructed);
+    EXPECT_EQ(1, LifecycleOperation::destroyed);
+    EXPECT_EQ(0, LifecycleOperation::initialized);
+    EXPECT_EQ(nullptr, roots[0].Address);
+    EXPECT_EQ(nullptr, roots[1].Address);
+    EXPECT_EQ(nullptr, variables.Get(1));
+    EXPECT_EQ(0u, small.InstanceCount());
+    EXPECT_EQ(0u, small.StateBytes());
+    EXPECT_EQ(bytes - 1, small.StateCapacity());
+    ASSERT_TRUE(load(small, 1));
+    EXPECT_EQ(1, LifecycleOperation::active);
+    small.Clear();
+    EXPECT_EQ(0, LifecycleOperation::active);
+    EXPECT_EQ(LifecycleOperation::constructed, LifecycleOperation::destroyed);
+}
+
+TEST(InterpreterTests, FixedStateFitsExactlyAndNeverWritesPastCapacity)
 {
     constexpr auto entry = Bind<LifecycleOperation>(1);
     const struct
@@ -756,7 +1179,7 @@ TEST(InterpreterTests, FixedStateFitsExactlyAndRejectsOverflowBeforeConstruction
     EXPECT_EQ(0u, small.StateBytes());
     EXPECT_EQ(0, LifecycleOperation::constructed);
     EXPECT_EQ(0, LifecycleOperation::initialized);
-    for (auto byte : storage) EXPECT_EQ(0xa5, byte);
+    for (size_t i = bytes - 1; i < sizeof(storage); ++i) EXPECT_EQ(0xa5, storage[i]);
 
     Interpreter exact(storage, bytes);
     for (int i = 0; i < 3; ++i)
@@ -807,13 +1230,17 @@ TEST(InterpreterTests, ArenaAlignsMixedInstancesAndPreservesTheirAddresses)
     interpreter.Clear();
 }
 
-TEST(InterpreterTests, ArenaRejectsSizeOverflowAndDoesNotConstructDuringMeasurement)
+TEST(InterpreterTests, ArenaRejectsSizeOverflowAndCanBeReset)
 {
-    StateArena layout;
-    Resource::created = 0;
-    EXPECT_EQ(nullptr, layout.Create<Resource>());
-    EXPECT_EQ(0, Resource::created);
-    EXPECT_EQ(sizeof(Resource), layout.Bytes());
-    EXPECT_EQ(nullptr, layout.Array<uint64_t>(SIZE_MAX));
-    EXPECT_FALSE(layout.Valid());
+    StateArena arena;
+    EXPECT_EQ(nullptr, arena.Array<uint64_t>(SIZE_MAX));
+    EXPECT_FALSE(arena.Valid());
+    EXPECT_EQ(nullptr, arena.Create<Resource>());
+    arena.Reset();
+    ASSERT_TRUE(arena.Valid());
+    EXPECT_EQ(0u, arena.Bytes());
+    auto *resource = arena.Create<Resource>();
+    ASSERT_NE(nullptr, resource);
+    EXPECT_EQ(sizeof(Resource), arena.Bytes());
+    resource->~Resource();
 }

@@ -5,42 +5,52 @@
 
 namespace OperationArchitecture
 {
+    // The fixed prefix is followed by Count variable IDs and one instruction.
+    template<const Interpreter *Owner>
     struct Operation_PackageConfig
     {
-        const Instruction &Header;
+        uint32_t Count;
 
-        template<const Interpreter *Owner>
-        Operation<Owner> Child() const { return {Header.Child()}; }
+        const uint32_t *Ids() const { return Data<uint32_t>(this); }
 
-        const uint32_t *Ids() const
+        const Instruction *ChildAddress() const
         {
-            return reinterpret_cast<const uint32_t *>(Header.Child()->End());
+            return Data<Instruction>(this, Count * sizeof(uint32_t));
         }
 
-        size_t Count() const
+        Operation<Owner> Child() const { return {ChildAddress()}; }
+
+        bool Validate(size_t size) const
         {
-            return (Header.End() - Header.Child()->End()) / sizeof(uint32_t);
+            constexpr size_t minimum = sizeof(*this) + sizeof(Instruction);
+            if (Count > 255 || size < minimum ||
+                Count > (size - minimum) / sizeof(uint32_t)) return false;
+            const auto child = Child();
+            return child.Validate() && sizeof(*this) + Count * sizeof(uint32_t) + child.Address->Size() == size;
         }
     };
 
     template<VariableMap *Variables, const Interpreter *Owner>
-    struct Operation_Package : ConfiguredOperation<Operation_PackageConfig>
+    struct Operation_Package
     {
-        static constexpr ChildLayout Children = ChildLayout::SingleWithTrailingData;
+        const Operation_PackageConfig<Owner> &_config;
 
-        bool Valid(const Validation &validation) const
+        bool Validate() const
         {
-            const size_t childCount = validation.ChildSignature.VariableCount();
-            if (Configuration().Count() != childCount) return false;
-            const auto *ids = Configuration().Ids();
-            for (size_t i = 0; i < childCount; ++i)
+            const size_t count = _config.Count;
+            const auto *ids = _config.Ids();
+            for (size_t i = 0; i < count; ++i)
                 if (ids[i] && !Variables->Get(ids[i])) return false;
             return true;
         }
 
-        OperationSignature Signature(OperationSignature child) const
+        OperationArchitecture::OperationSignature OperationSignature() const
         {
-            const auto *ids = Configuration().Ids();
+            const auto child = _config.Child().OperationSignature();
+            if (!child.Valid() || _config.Count != child.VariableCount())
+                return OperationArchitecture::OperationSignature::Invalid();
+
+            const auto *ids = _config.Ids();
             size_t returns = 0;
             size_t parameters = 0;
             size_t firstReturn = 0;
@@ -57,13 +67,15 @@ namespace OperationArchitecture
             return {returns, parameters, firstReturn};
         }
 
+        bool Initialize() const { return _config.Child().Initialize(); }
+
         [[gnu::always_inline]] void Execute(Variable **args) const
         {
-            const size_t count = Configuration().Count();
-            const auto *ids = Configuration().Ids();
+            const size_t count = _config.Count;
+            const auto *ids = _config.Ids();
             // Allocate only the validated number of pointers for this call.
             auto **frame = static_cast<Variable **>(__builtin_alloca(count * sizeof(Variable *)));
-            // Valid checks the mapped IDs. A zero ID requires a caller argument
+            // Validate checks the mapped IDs. A zero ID requires a caller argument
             // in the validated signature, so an argument-free call has none.
             if (!args)
             {
@@ -79,7 +91,7 @@ namespace OperationArchitecture
                 for (size_t i = 0; i < count; ++i)
                     frame[i] = ids[i] ? Variables->GetUnchecked(ids[i]) : *args++;
             }
-            Configuration().template Child<Owner>().Execute(frame);
+            _config.Child().Execute(frame);
         }
     };
 }
