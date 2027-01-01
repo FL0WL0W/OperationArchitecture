@@ -125,6 +125,55 @@ namespace OperationArchitecture
         Variable Execute(const Variable &left, const Variable &right) const { return left / right; }
     };
 
+    struct Operation_Modulo
+    {
+        template<class T>
+        static T Wrap(T value, T period)
+        {
+            if (period == 0 || !std::isfinite(period)) return NAN;
+            T result = std::fmod(value, period);
+            if (result == 0) return 0;
+            if ((result < 0) != (period < 0)) result += period;
+            // Adding a very small negative offset can round back to the period.
+            return result == period ? 0 : result;
+        }
+
+        static uint64_t Magnitude(const Variable &value, bool &negative)
+        {
+            if (value.Type == UINT64)
+            {
+                negative = false;
+                return value.UINT64Value;
+            }
+            const int64_t number = value;
+            negative = number < 0;
+            // Negate in unsigned arithmetic so INT64_MIN is representable.
+            return negative ? 0u - uint64_t(number) : uint64_t(number);
+        }
+
+        Variable Execute(const Variable &value, const Variable &period) const
+        {
+            if (value.Type == VOID || value.Type > BOOLEAN || period.Type == VOID || period.Type > BOOLEAN)
+                return {};
+            if (value.Type == DOUBLE || period.Type == DOUBLE) return Wrap<double>(value, period);
+            if (value.Type == FLOAT || period.Type == FLOAT) return Wrap<float>(value, period);
+
+            bool negative;
+            bool negativePeriod;
+            const auto numerator = Magnitude(value, negative);
+            const auto divisor = Magnitude(period, negativePeriod);
+            if (!divisor) return NAN;
+            uint64_t result = numerator <= UINT32_MAX && divisor <= UINT32_MAX
+                ? uint32_t(numerator) % uint32_t(divisor) : numerator % divisor;
+            if (result && negative != negativePeriod) result = divisor - result;
+
+            // The integer result always fits in the period's type.
+            if (period.Type == UINT64) return result;
+            if (period.Type == BOOLEAN) return false;
+            return Variable::Int64ToVariable(negativePeriod ? -int64_t(result) : int64_t(result), period.Type);
+        }
+    };
+
     struct Operation_SquareRoot
     {
         Variable Execute(const Variable &value) const

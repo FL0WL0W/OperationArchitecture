@@ -115,4 +115,32 @@ namespace UnitTests
         EXPECT_TRUE(Operation_NotEqual{}.Execute(5, 2));
         EXPECT_FALSE(Operation_NotEqual{}.Execute(5, 5));
     }
+
+    TEST(Operation_MathTests, ModuloWrapsWithTheSignOfThePeriod)
+    {
+        const Operation_Modulo mod;
+        EXPECT_EQ(350, int(mod.Execute(int8_t{-10}, uint16_t{360})));
+        EXPECT_EQ(-10, int(mod.Execute(350, -360)));
+        EXPECT_EQ(0, int(mod.Execute(-720, 360)));
+        EXPECT_EQ(1u, uint32_t(mod.Execute(17u, 4)));
+        EXPECT_EQ(UINT8, mod.Execute(17u, uint8_t{4}).Type);
+        EXPECT_EQ(FLOAT, mod.Execute(10, 360.f).Type);
+        EXPECT_FLOAT_EQ(359.75f, float(mod.Execute(-0.25f, 360)));
+        EXPECT_DOUBLE_EQ(719.999999999, double(mod.Execute(-1e-9, 720.f)));
+        EXPECT_FALSE(std::signbit(double(mod.Execute(-720., 360))));
+    }
+
+    TEST(Operation_MathTests, ModuloKeepsWideIntegerPrecisionAndHandlesInvalidValues)
+    {
+        const Operation_Modulo mod;
+        EXPECT_EQ(15u, uint32_t(mod.Execute(UINT64_MAX, 16)));
+        EXPECT_EQ(UINT64_MAX - 1, uint64_t(mod.Execute(-1, UINT64_MAX)));
+        EXPECT_EQ(0, int(mod.Execute(INT64_MIN, -1)));
+        EXPECT_EQ(INT64_MIN + 1, int64_t(mod.Execute(1, INT64_MIN)));
+        EXPECT_EQ(-1, int(mod.Execute(UINT64_MAX, -2)));
+        EXPECT_TRUE(std::isnan(float(mod.Execute(2, 0))));
+        EXPECT_TRUE(std::isnan(double(mod.Execute(2., 0))));
+        EXPECT_TRUE(std::isnan(float(mod.Execute(2, INFINITY))));
+        EXPECT_EQ(VOID, mod.Execute(Variable{}, 1).Type);
+    }
 }

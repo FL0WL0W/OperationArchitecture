@@ -4,6 +4,7 @@
 #include "Operations/Operation_Package.h"
 #include "Operations/Operation_Group.h"
 #include "Operations/Operation_Condition.h"
+#include "Operations/Operation_Copy.h"
 #include "Operations/Operation_Derivative.h"
 #include "Operations/Operation_Edge.h"
 #include "Operations/Operation_ExponentialFilter.h"
@@ -66,6 +67,8 @@ namespace OperationArchitecture
         Bind<Operation_MovingAverage>(10040),
         Bind<Operation_MovingMinimum>(10041),
         Bind<Operation_MovingMaximum>(10042),
-        Bind<Operation_MaximumDelta>(10043)
+        Bind<Operation_MaximumDelta>(10043),
+        Bind<Operation_Modulo>(10045),
+        Bind<Operation_Copy>(10046)
     );
 }
