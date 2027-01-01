@@ -17,6 +17,7 @@
 #include "Operations/Operation_SlewRate.h"
 #include "Operations/Operation_StaticVariable.h"
 #include "Operations/Operation_UnitConversion.h"
+#include "Operations/Operation_WeightedDerivative.h"
 
 namespace OperationArchitecture
 {
@@ -50,6 +51,7 @@ namespace OperationArchitecture
         Bind<Operation_Integrator>(10027),
         Bind<Operation_ExponentialFilter>(10028),
         Bind<Operation_Derivative>(10029),
-        Bind<Operation_PID>(10030)
+        Bind<Operation_PID>(10030),
+        Bind<Operation_WeightedDerivative>(10031)
     );
 }
