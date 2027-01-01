@@ -1,6 +1,16 @@
 # OperationArchitecture
 An architecture that is based on individual operations to create configurable systems<br/>
 
+## Programs
+
+`Program<&interpreter>` validates an ordered sequence of up to 16 roots
+with no unbound inputs or outputs. Pass a nonzero two-bit phase selection
+per root to `Load`, starting at the low end of the mask. The host calls
+`Execute(ProgramType::Startup)` once, then `Execute(ProgramType::Loop)`
+per iteration. Both phases can select the same root. The interpreter
+initializes that root once and both calls use the same state. Call `Clear`
+before replacing the underlying instruction data.
+
 ## Instruction data
 
 `header.Data<T>(byteOffset)` advances past the instruction header,
