@@ -5,6 +5,7 @@
 #include "Operations/Operation_Group.h"
 #include "Operations/Operation_Condition.h"
 #include "Operations/Operation_Derivative.h"
+#include "Operations/Operation_Edge.h"
 #include "Operations/Operation_ExponentialFilter.h"
 #include "Operations/Operation_2AxisTable.h"
 #include "Operations/Operation_FaultDetection.h"
@@ -14,6 +15,7 @@
 #include "Operations/Operation_Math.h"
 #include "Operations/Operation_PID.h"
 #include "Operations/Operation_Polynomial.h"
+#include "Operations/Operation_SampleWindow.h"
 #include "Operations/Operation_SlewRate.h"
 #include "Operations/Operation_StaticVariable.h"
 #include "Operations/Operation_UnitConversion.h"
@@ -52,6 +54,18 @@ namespace OperationArchitecture
         Bind<Operation_ExponentialFilter>(10028),
         Bind<Operation_Derivative>(10029),
         Bind<Operation_PID>(10030),
-        Bind<Operation_WeightedDerivative>(10031)
+        Bind<Operation_WeightedDerivative>(10031),
+        Bind<Operation_Select>(10032),
+        Bind<Operation_Minimum>(10033),
+        Bind<Operation_Maximum>(10034),
+        Bind<Operation_Clamp>(10035),
+        Bind<Operation_Absolute>(10036),
+        Bind<Operation_IsFinite>(10037),
+        Bind<Operation_RisingEdge>(10038),
+        Bind<Operation_FallingEdge>(10039),
+        Bind<Operation_MovingAverage>(10040),
+        Bind<Operation_MovingMinimum>(10041),
+        Bind<Operation_MovingMaximum>(10042),
+        Bind<Operation_MaximumDelta>(10043)
     );
 }
