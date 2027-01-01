@@ -64,6 +64,80 @@ TEST(InterpreterTests, IndependentCallsToStatelessMath)
     interpreter.Clear();
 }
 
+TEST(InterpreterTests, SquareRootAcceptsEveryScalarTypeInPlace)
+{
+    static Interpreter interpreter;
+    static VariableMap variables;
+    constexpr auto &entries = CoreOperations<&variables, &interpreter>;
+    static constexpr uint32_t ids[] = {10024};
+    const Instruction instruction{0, sizeof(Instruction)};
+    Root root{{1, 1}};
+    ASSERT_TRUE(interpreter.Load(&instruction, sizeof(instruction), {ids, 1}, entries.data(), entries.size(), &root, 1));
+    EXPECT_EQ(0u, interpreter.InstanceCount());
+    Operation<&interpreter> squareRoot{root.Address};
+    auto check = [&](Variable value, Variable expected) {
+        Variable *args[] = {&value, &value};
+        squareRoot.Execute(args);
+        EXPECT_EQ(expected.Type, value.Type);
+        EXPECT_DOUBLE_EQ(double(expected), double(value));
+    };
+    check(uint8_t{2}, std::sqrt(2.0f));
+    check(int8_t{3}, std::sqrt(3.0f));
+    check(uint16_t{625}, 25.0f);
+    check(int16_t{361}, 19.0f);
+    check(uint32_t{1000000}, 1000.0f);
+    check(int32_t{4000000}, 2000.0f);
+    check(uint64_t{UINT64_MAX}, std::sqrt(UINT64_MAX));
+    check(int64_t{INT64_MAX}, std::sqrt(INT64_MAX));
+    check(0.25f, 0.5f);
+    check(6.25, 2.5);
+    check(false, 0.0);
+    check(true, 1.0);
+    interpreter.Clear();
+}
+
+TEST(InterpreterTests, HysteresisKeepsIndependentStateInEachBoundOutput)
+{
+    static Interpreter interpreter;
+    static VariableMap variables;
+    constexpr auto &entries = CoreOperations<&variables, &interpreter>;
+    InstructionImage image;
+    const auto group = image.openGroup(2);
+    image.package({1, 3, 4, 5}, [&] { image.leaf(10025); });
+    image.package({2, 3, 4, 5}, [&] { image.leaf(10025); });
+    image.close(group);
+
+    variables.Initialize(5);
+    Root root{};
+    ASSERT_TRUE(interpreter.Load(image.words.data(), image.bytes(), image.operations(),
+                                 entries.data(), entries.size(), &root, 1));
+    EXPECT_EQ(0u, interpreter.InstanceCount());
+    Operation<&interpreter> run{root.Address};
+    *variables.Get(2) = true;
+    *variables.Get(4) = uint8_t{90};
+    *variables.Get(5) = uint8_t{95};
+    auto sample = [&](float value, bool first, bool second) {
+        *variables.Get(3) = value;
+        run.Execute();
+        ASSERT_EQ(BOOLEAN, variables.Get(1)->Type);
+        ASSERT_EQ(BOOLEAN, variables.Get(2)->Type);
+        EXPECT_EQ(first, bool(*variables.Get(1)));
+        EXPECT_EQ(second, bool(*variables.Get(2)));
+    };
+    sample(93, false, true);
+    sample(NAN, false, true);
+    sample(95, true, true);
+    sample(90.5f, true, true);
+    sample(90, false, false);
+    sample(94, false, false);
+    *variables.Get(5) = 93.5f;
+    sample(94, true, true);
+    *variables.Get(4) = 92;
+    sample(91, false, false);
+    interpreter.Clear();
+    variables.Clear();
+}
+
 TEST(InterpreterTests, DispatchSkipsGapsAndIsRebuiltOnLoad)
 {
     static Interpreter interpreter;

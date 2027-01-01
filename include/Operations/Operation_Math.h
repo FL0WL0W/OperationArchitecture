@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Variable.h"
+#include <cmath>
 
 namespace OperationArchitecture
 {
@@ -22,6 +23,31 @@ namespace OperationArchitecture
     struct Operation_Divide
     {
         Variable Execute(const Variable &left, const Variable &right) const { return left / right; }
+    };
+
+    struct Operation_SquareRoot
+    {
+        Variable Execute(const Variable &value) const
+        {
+            switch (value.Type)
+            {
+            case UINT8:
+            case INT8:
+            case UINT16:
+            case INT16:
+            case UINT32:
+            case INT32:
+            case FLOAT:
+                return std::sqrt(static_cast<float>(value));
+            case UINT64:
+            case INT64:
+            case DOUBLE:
+            case BOOLEAN:
+                return std::sqrt(static_cast<double>(value));
+            default:
+                return {};
+            }
+        }
     };
 
     struct Operation_And

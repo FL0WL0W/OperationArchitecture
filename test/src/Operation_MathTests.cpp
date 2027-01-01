@@ -25,6 +25,37 @@ namespace UnitTests
         ASSERT_EQ(2, int(Operation_Divide{}.Execute(5, 2)));
     }
 
+    TEST(Operation_MathTests, SquareRootReturnsFractionalResultsForIntegers)
+    {
+        const auto small = Operation_SquareRoot{}.Execute(uint8_t{2});
+        EXPECT_EQ(FLOAT, small.Type);
+        EXPECT_FLOAT_EQ(1.41421356f, float(small));
+        const auto word = Operation_SquareRoot{}.Execute(uint32_t{16777217});
+        EXPECT_EQ(FLOAT, word.Type);
+        EXPECT_FLOAT_EQ(4096.0f, float(word));
+        const auto wide = Operation_SquareRoot{}.Execute(uint64_t{16777217});
+        EXPECT_EQ(DOUBLE, wide.Type);
+        EXPECT_DOUBLE_EQ(std::sqrt(16777217u), double(wide));
+    }
+
+    TEST(Operation_MathTests, SquareRootPreservesFloatingPointPrecision)
+    {
+        const auto single = Operation_SquareRoot{}.Execute(2.25f);
+        EXPECT_EQ(FLOAT, single.Type);
+        EXPECT_FLOAT_EQ(1.5f, float(single));
+        const auto precise = Operation_SquareRoot{}.Execute(2.0);
+        EXPECT_EQ(DOUBLE, precise.Type);
+        EXPECT_DOUBLE_EQ(1.4142135623730951, double(precise));
+    }
+
+    TEST(Operation_MathTests, SquareRootHandlesZeroAndNegativeInputs)
+    {
+        EXPECT_FLOAT_EQ(0.0f, float(Operation_SquareRoot{}.Execute(0)));
+        EXPECT_TRUE(std::isnan(float(Operation_SquareRoot{}.Execute(-1))));
+        EXPECT_TRUE(std::isnan(float(Operation_SquareRoot{}.Execute(-1.0f))));
+        EXPECT_EQ(VOID, Operation_SquareRoot{}.Execute(Variable{}).Type);
+    }
+
     TEST(Operation_MathTests, WhenAnding_OperationAnds)
     {
         ASSERT_EQ(0, int(Operation_And{}.Execute(5, 2)));

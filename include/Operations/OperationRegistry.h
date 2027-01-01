@@ -4,11 +4,17 @@
 #include "Operations/Operation_Package.h"
 #include "Operations/Operation_Group.h"
 #include "Operations/Operation_Condition.h"
+#include "Operations/Operation_Derivative.h"
+#include "Operations/Operation_ExponentialFilter.h"
 #include "Operations/Operation_2AxisTable.h"
 #include "Operations/Operation_FaultDetection.h"
+#include "Operations/Operation_Hysteresis.h"
+#include "Operations/Operation_Integrator.h"
 #include "Operations/Operation_LookupTable.h"
 #include "Operations/Operation_Math.h"
+#include "Operations/Operation_PID.h"
 #include "Operations/Operation_Polynomial.h"
+#include "Operations/Operation_SlewRate.h"
 #include "Operations/Operation_StaticVariable.h"
 #include "Operations/Operation_UnitConversion.h"
 
@@ -37,6 +43,13 @@ namespace OperationArchitecture
         Bind<Operation_LessThanOrEqual>(10020),
         Bind<Operation_Not>(10021),
         Bind<Operation_UnitConversion>(10022),
-        Bind<Operation_Condition<Owner>>(10023)
+        Bind<Operation_Condition<Owner>>(10023),
+        Bind<Operation_SquareRoot>(10024),
+        Bind<Operation_Hysteresis>(10025),
+        Bind<Operation_SlewRate>(10026),
+        Bind<Operation_Integrator>(10027),
+        Bind<Operation_ExponentialFilter>(10028),
+        Bind<Operation_Derivative>(10029),
+        Bind<Operation_PID>(10030)
     );
 }
